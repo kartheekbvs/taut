@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import httpx
+from fastapi import HTTPException
 
 from agents.manager import AgentManager, AgentWorkflowError
 from agents.planner import AgentPlanner
@@ -1233,6 +1234,37 @@ class AgentPreviewTests(unittest.IsolatedAsyncioTestCase):
             result = await manager.ensure_preview("agent-1", "user@example.test")
 
         self.assertEqual(result, preview)
+
+    def test_preview_redirect_requires_owned_isolated_preview(self):
+        manager = AgentManager(None, None)
+        project = {
+            "responses": {
+                "preview": {
+                    "url": "/preview/agent-1",
+                    "sandbox_url": "https://sandbox.example.test",
+                    "runner": "vercel",
+                },
+            },
+        }
+        def get_project(agent_id, email):
+            if agent_id != "agent-1" or email != "user@example.test":
+                raise HTTPException(status_code=404, detail="Agent not found")
+            return project
+
+        manager._get_project = get_project
+
+        self.assertEqual(
+            manager.get_preview_redirect_url("agent-1", "user@example.test"),
+            "https://sandbox.example.test",
+        )
+
+        project["responses"]["preview"]["sandbox_url"] = "http://127.0.0.1:8000"
+        with self.assertRaises(HTTPException) as error:
+            manager.get_preview_redirect_url("agent-1", "user@example.test")
+        self.assertEqual(error.exception.status_code, 404)
+        with self.assertRaises(HTTPException) as error:
+            manager.get_preview_redirect_url("agent-1", "other@example.test")
+        self.assertEqual(error.exception.status_code, 404)
 
     async def test_local_preview_supports_selector_event_loop(self):
         async def run_preview():

@@ -438,6 +438,18 @@ async def stop_agent_preview(agent_id: str, request: Request):
     except (AgentWorkflowError, WorkspaceStorageError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
+@app.get("/preview/{agent_id}", include_in_schema=False)
+async def open_agent_preview(agent_id: str, request: Request):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    destination = agent_manager.get_preview_redirect_url(agent_id, email)
+    return RedirectResponse(
+        destination,
+        status_code=307,
+        headers={"Cache-Control": "no-store"},
+    )
+
 @app.get("/api/github")
 async def github_login():
     return RedirectResponse(

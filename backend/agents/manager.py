@@ -13,6 +13,7 @@ import tempfile
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
@@ -1269,6 +1270,24 @@ class AgentManager:
                         cwd=cwd,
                         install_command=install_command,
                     )
+                    sandbox_url = preview.get("url")
+                    parsed_url = (
+                        urlsplit(sandbox_url)
+                        if isinstance(sandbox_url, str)
+                        else None
+                    )
+                    if (
+                        parsed_url is None
+                        or parsed_url.scheme != "https"
+                        or not parsed_url.hostname
+                        or parsed_url.username
+                        or parsed_url.password
+                    ):
+                        raise AgentWorkflowError(
+                            "Vercel Sandbox returned an invalid preview URL"
+                        )
+                    preview["sandbox_url"] = sandbox_url
+                    preview["url"] = f"/preview/{agent_id}"
                     preview["runner"] = "vercel"
                     return preview
                 except BaseException:
@@ -1346,6 +1365,27 @@ class AgentManager:
                 install_command=preview["install_command"],
                 cwd=preview["cwd"],
             )
+
+    def get_preview_redirect_url(self, agent_id: str, email: str):
+        project = self._get_project(agent_id, email)
+        preview = self._load_responses(project).get("preview")
+        if not isinstance(preview, dict) or preview.get("runner") != "vercel":
+            raise HTTPException(status_code=404, detail="Preview not found")
+        sandbox_url = preview.get("sandbox_url")
+        parsed_url = (
+            urlsplit(sandbox_url)
+            if isinstance(sandbox_url, str)
+            else None
+        )
+        if (
+            parsed_url is None
+            or parsed_url.scheme != "https"
+            or not parsed_url.hostname
+            or parsed_url.username
+            or parsed_url.password
+        ):
+            raise HTTPException(status_code=404, detail="Preview not found")
+        return sandbox_url
 
     async def _start_preview(
         self,
