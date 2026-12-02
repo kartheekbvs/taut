@@ -438,6 +438,16 @@ async def stop_agent_preview(agent_id: str, request: Request):
     except (AgentWorkflowError, WorkspaceStorageError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
+@app.post("/api/agents/{agent_id}/preview/activity")
+async def agent_preview_activity(agent_id: str, request: Request):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    try:
+        return await agent_manager.preview_activity(agent_id, email)
+    except (AgentWorkflowError, WorkspaceStorageError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
 @app.get("/preview/{agent_id}", include_in_schema=False)
 async def open_agent_preview(agent_id: str, request: Request):
     email = request.session.get("email")

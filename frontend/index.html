@@ -175,6 +175,18 @@
         const agent_tasks = new Map();
         const agent_files = new Map();
         const agent_previews = new Map();
+        async function sendPreviewActivity(agent_id) {
+            const browserPanel = document.getElementById("panel-agent-browser");
+            if (!agent_id || document.hidden || !agent_previews.get(agent_id) ||
+                !browserPanel?.classList.contains("active")) return;
+            try {
+                await fetch(`/api/agents/${encodeURIComponent(agent_id)}/preview/activity`, {
+                    method: "POST",
+                    keepalive: true
+                });
+            } catch (_) {}
+        }
+        setInterval(() => sendPreviewActivity(current_agent_id), 60 * 1000);
         const agent_preview_starting = new Set();
         const agent_preview_refresh_timers = new Map();
         const agent_running = new Map();
@@ -1132,6 +1144,7 @@
             switch_tab("agent-browser", "agentWindow");
             if (!current_agent_id) return;
             const agent_id = current_agent_id;
+            sendPreviewActivity(agent_id);
             const status = document.getElementById("agent-preview-status");
             const preview = agent_previews.get(agent_id);
             if (preview) {

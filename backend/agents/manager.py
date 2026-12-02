@@ -54,6 +54,7 @@ VALID_TASK_STATUSES = {
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 WORKSPACES_DIR = BACKEND_DIR / "workspaces"
 MAX_TOOL_CALLS_PER_TASK = 32
+PREVIEW_IDLE_TIMEOUT_SECONDS = 10 * 60
 logger = logging.getLogger(__name__)
 
 
@@ -74,6 +75,8 @@ class AgentManager:
         self.local_previews = LocalPreviewManager()
         self._agent_locks: dict[str, asyncio.Lock] = {}
         self._active_runs: dict[str, asyncio.Task] = {}
+        self._preview_activity: dict[str, float] = {}
+        self._preview_idle_tasks: dict[str, asyncio.Task] = {}
 
     @staticmethod
     def _workspace_path(agent_id: str, *, create: bool = True):
@@ -1525,6 +1528,8 @@ class AgentManager:
                 preview["runner"] = "local"
             responses["preview"] = preview
             self._append_event(responses, "preview_started", preview)
+            if preview.get("runner") == "vercel":
+                self._mark_preview_activity(agent_id, email)
             try:
                 self._save_state(agent_id, email, todos, responses)
             except Exception:
@@ -1555,7 +1560,50 @@ class AgentManager:
         async with self._agent_lock(agent_id):
             return await self._stop_preview(agent_id, email)
 
+    async def preview_activity(self, agent_id: str, email: str):
+        project = self._get_project(agent_id, email)
+        preview = self._load_responses(project).get("preview")
+        if isinstance(preview, dict) and preview.get("runner") == "vercel":
+            self._mark_preview_activity(agent_id, email)
+        return {"ok": True}
+
+    def _mark_preview_activity(self, agent_id: str, email: str):
+        self._preview_activity[agent_id] = asyncio.get_running_loop().time()
+        task = self._preview_idle_tasks.get(agent_id)
+        if task is None or task.done():
+            self._preview_idle_tasks[agent_id] = asyncio.create_task(
+                self._stop_preview_when_idle(agent_id, email)
+            )
+
+    async def _stop_preview_when_idle(self, agent_id: str, email: str):
+        loop = asyncio.get_running_loop()
+        try:
+            while True:
+                await asyncio.sleep(PREVIEW_IDLE_TIMEOUT_SECONDS)
+                last_activity = self._preview_activity.get(agent_id)
+                if last_activity is None:
+                    return
+                remaining = PREVIEW_IDLE_TIMEOUT_SECONDS - (loop.time() - last_activity)
+                if remaining > 0:
+                    await asyncio.sleep(remaining)
+                    continue
+                await self.stop_preview(agent_id, email)
+                return
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Could not stop idle preview for agent %s", agent_id)
+        finally:
+            current = asyncio.current_task()
+            if self._preview_idle_tasks.get(agent_id) is current:
+                self._preview_idle_tasks.pop(agent_id, None)
+                self._preview_activity.pop(agent_id, None)
+
     async def _stop_preview(self, agent_id: str, email: str):
+        task = self._preview_idle_tasks.pop(agent_id, None)
+        if task and task is not asyncio.current_task():
+            task.cancel()
+        self._preview_activity.pop(agent_id, None)
         project = self._get_project(agent_id, email)
         todos = self._load_todos(project)
         responses = self._load_responses(project)
