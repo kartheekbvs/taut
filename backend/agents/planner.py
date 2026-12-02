@@ -3,6 +3,7 @@ from uuid import uuid4
 
 from agents.context import (
     AGENT_CONTEXT_WINDOW_TOKENS,
+    PREVIEW_RUNTIME_GUIDANCE,
     fit_messages_to_budget,
     truncate_text,
 )
@@ -96,6 +97,7 @@ class AgentPlanner:
                     "Tasks must collectively cover every requested behavior and "
                     "its important edge cases. Do not include statuses, markdown, "
                     "or commentary."
+                    f"\n\n{PREVIEW_RUNTIME_GUIDANCE}"
                 ),
             },
             {
@@ -105,7 +107,7 @@ class AgentPlanner:
                     f"Previous conversation:\n{history}\n\n"
                     f"Current agent workspace files:\n{files}\n\n"
                     "Persisted agent memory (saved plan and completed work):\n"
-                    f"{memory_text}"
+                    f"{memory_text}\n\n{PREVIEW_RUNTIME_GUIDANCE}"
                 ),
             },
         ]

@@ -539,3 +539,155 @@ main {
 #agent-stop-button:hover {
     background: #c84242;
 }
+
+@media (max-width: 700px) {
+    body {
+        height: 100vh;
+        height: 100dvh;
+    }
+
+    header {
+        height: 46px;
+        min-height: 46px;
+        padding: 0 10px;
+        font-size: 13px;
+    }
+
+    .login-box {
+        gap: 8px;
+    }
+
+    .login-box a {
+        font-size: 12px;
+    }
+
+    main {
+        height: auto;
+        min-height: 0;
+        flex-direction: column;
+    }
+
+    .chat_history {
+        width: 100%;
+        min-width: 0;
+        height: 26dvh;
+        min-height: 115px;
+        flex: 0 0 auto;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        grid-template-rows: auto minmax(0, 1fr);
+        gap: 0 8px;
+        padding: 8px;
+        border-right: 0;
+        border-bottom: 1px solid #333;
+    }
+
+    .chat_history > button {
+        min-width: 0;
+        margin: 0 0 6px;
+        padding: 8px 4px;
+        font-size: 12px;
+    }
+
+    .chat-history-section {
+        grid-column: 1;
+    }
+
+    .agent-history-section {
+        grid-column: 2;
+    }
+
+    .history-heading {
+        margin: 0 0 4px;
+        padding: 5px 3px;
+        font-size: 10px;
+        letter-spacing: 0.04em;
+    }
+
+    .history-list a {
+        padding: 7px 6px;
+        font-size: 12px;
+    }
+
+    .user_chats {
+        width: 100%;
+        min-height: 0;
+        flex: 1 1 auto;
+        padding: 7px;
+    }
+
+    .tool-window {
+        min-height: 0;
+        width: 100%;
+    }
+
+    .window-bar {
+        height: 38px;
+        min-height: 38px;
+        padding: 0 5px;
+        gap: 3px;
+    }
+
+    .window-tab {
+        min-width: 0;
+        padding: 8px 7px;
+        font-size: 12px;
+    }
+
+    .window-tab span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    .window-body {
+        min-height: 0;
+        padding: 9px;
+    }
+
+    .chat-composer {
+        min-height: 0;
+        flex: 0 0 auto;
+        flex-wrap: wrap;
+        gap: 7px;
+        padding: 8px;
+        padding-bottom: max(8px, env(safe-area-inset-bottom));
+    }
+
+    .chat-input {
+        flex: 1 0 100%;
+        width: 100%;
+        min-width: 0;
+        height: 72px;
+        font-size: 16px;
+        line-height: 1.4;
+    }
+
+    .effort-select {
+        flex: 1 1 72px;
+        min-width: 0;
+        min-height: 44px;
+        padding: 0 7px;
+        font-size: 14px;
+    }
+
+    .chat-composer button {
+        flex: 0 1 auto;
+        min-height: 44px;
+        padding: 0 12px;
+        font-size: 13px;
+    }
+
+    .chat-message {
+        max-width: 94%;
+        padding: 9px 11px;
+        font-size: 14px;
+    }
+
+    #panel-agent-browser .window-body {
+        padding: 8px;
+    }
+
+    .agent-preview-controls button {
+        margin: 0 5px 5px 0;
+    }
+}

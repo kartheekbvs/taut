@@ -19,6 +19,23 @@ def _configured_context_window() -> int:
 
 AGENT_CONTEXT_WINDOW_TOKENS = _configured_context_window()
 MAX_TOOL_OUTPUT_CHARS = 10000
+PREVIEW_RUNTIME_GUIDANCE = (
+    "Preview runtime: After implementation, the backend detects a project start "
+    "command and launches it from the agent workspace. In hosted deployments the "
+    "workspace is copied into /workspace in a Vercel Sandbox; locally the project "
+    "runs from its workspace directory. The launcher provides PORT and HOST, sets "
+    "HOST to 0.0.0.0, substitutes {port} and {host} in detected commands, exposes "
+    "the selected port, and serves the app through a sandbox preview URL. The UI "
+    "opens that URL in an iframe via /preview/{agent_id}; the app is served at the "
+    "preview origin's root. Do not hard-code localhost or a fixed port. Configure "
+    "the dev/start server to bind to 0.0.0.0 and honor PORT. Use root-relative or "
+    "relative asset paths that work from the preview origin, and configure SPA "
+    "history fallback when client-side routes need it. Keep app routes and assets "
+    "inside the project; do not add a separate preview proxy or attempt to launch "
+    "the preview yourself. When diagnosing missing preview content, check the "
+    "detected command, working directory, bind host, port, root route, asset paths, "
+    "and SPA fallback."
+)
 
 
 def estimate_tokens(value) -> int:
@@ -101,6 +118,7 @@ def build_execution_context(
         "Recent conversation context (older entries may be omitted):\n"
         f"{json.dumps(history, ensure_ascii=False)}\n\n"
         f"Outputs from completed tasks:\n{outputs_text}"
+        f"\n\n{PREVIEW_RUNTIME_GUIDANCE}"
     )
 
 
