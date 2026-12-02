@@ -6,6 +6,10 @@ from vercel.sandbox import SandboxCredentials
 load_dotenv()
 
 
+class SandboxConfigurationError(RuntimeError):
+    pass
+
+
 def get_vercel_credentials() -> SandboxCredentials:
     token = os.getenv("VERCEL_TOKEN")
     team_id = os.getenv("VERCEL_TEAM_ID")
@@ -22,7 +26,7 @@ def get_vercel_credentials() -> SandboxCredentials:
     ]
 
     if missing:
-        raise RuntimeError(
+        raise SandboxConfigurationError(
             f"Missing Vercel environment variables: {', '.join(missing)}"
         )
 

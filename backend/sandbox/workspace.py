@@ -11,6 +11,27 @@ class RemoteWorkspace:
     async def initialize(self):
         await self.fs.mkdir(str(self.root), recursive=True)
 
+    async def replace_files(self, files: dict[str, bytes]):
+        if not isinstance(files, dict):
+            raise ValueError("Remote workspace files must be a mapping")
+        prepared = []
+        for path, content in files.items():
+            if not isinstance(path, str) or not isinstance(content, bytes):
+                raise ValueError("Remote workspace paths and contents are invalid")
+            target = self._resolve(path)
+            prepared.append((target, content))
+
+        await self.fs.remove(
+            str(self.root),
+            recursive=True,
+            missing_ok=True,
+        )
+        await self.initialize()
+        for target, content in prepared:
+            parent = str(PurePosixPath(target).parent)
+            await self.fs.mkdir(parent, recursive=True)
+            await self.fs.write_bytes(target, content)
+
     def _resolve(self, path: str) -> str:
         relative = PurePosixPath(path)
 

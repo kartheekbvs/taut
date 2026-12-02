@@ -31,7 +31,15 @@ from agents.context import (
 from agents.planner import AgentPlanner, AgentPlanningError
 from agents.local_preview import LocalPreviewError, LocalPreviewManager
 from agents.storage import WorkspaceStorage, WorkspaceStorageError
+from sandbox.config import SandboxConfigurationError
+from sandbox.manager import get_project_sandbox
+from sandbox.workspace import RemoteWorkspace
 from taut_mcp.server.tools.files import resolve_path
+from taut_mcp.server.tools.preview import (
+    PreviewLaunchError,
+    start_sandbox_preview,
+    stop_sandbox_preview,
+)
 
 
 VALID_TASK_STATUSES = {
@@ -1028,8 +1036,13 @@ class AgentManager:
         project = self._get_project(agent_id, email)
         todos = self._load_todos(project)
         responses = self._load_responses(project)
+        preview = responses.get("preview")
         if (
-            responses.get("preview")
+            preview
+            and not (
+                isinstance(preview, dict)
+                and preview.get("runner") == "vercel"
+            )
             and self.local_previews.get_port(agent_id) is None
         ):
             responses["preview"] = None
@@ -1228,21 +1241,85 @@ class AgentManager:
         return content
 
     @staticmethod
-    def _require_isolated_preview_runner():
-        if os.getenv("RENDER"):
+    def _uses_isolated_preview_runner():
+        return bool(os.getenv("RENDER"))
+
+    async def _start_isolated_preview(
+        self,
+        agent_id: str,
+        responses: dict,
+        command_args: list[str],
+        *,
+        install_command: list[str] | None,
+        cwd: str,
+    ):
+        async with self._mcp_session(
+            agent_id,
+            responses,
+            restore_workspace=False,
+        ) as session:
+            files = await self._workspace_contents(session)
+        try:
+            async with get_project_sandbox(agent_id) as (sandbox, _created):
+                try:
+                    await RemoteWorkspace(sandbox).replace_files(files)
+                    preview = await start_sandbox_preview(
+                        sandbox,
+                        command_args,
+                        cwd=cwd,
+                        install_command=install_command,
+                    )
+                    preview["runner"] = "vercel"
+                    return preview
+                except BaseException:
+                    await sandbox.stop()
+                    raise
+        except SandboxConfigurationError as exc:
             raise PreviewUnavailableError(
-                "Agent previews are disabled on Render until an isolated preview runner is configured."
-            )
+                f"Vercel Sandbox credentials are not configured: {exc}"
+            ) from exc
+        except PreviewLaunchError as exc:
+            raise AgentWorkflowError(
+                f"Vercel Sandbox preview could not start: {exc}"
+            ) from exc
+        except RuntimeError as exc:
+            raise AgentWorkflowError(
+                f"Vercel Sandbox request failed: {exc}"
+            ) from exc
+        except ValueError as exc:
+            raise AgentWorkflowError(
+                f"Vercel Sandbox workspace is invalid: {exc}"
+            ) from exc
+
+    async def _stop_isolated_preview(self, agent_id: str, preview: dict):
+        try:
+            async with get_project_sandbox(agent_id) as (sandbox, _created):
+                await stop_sandbox_preview(sandbox, preview)
+                await sandbox.stop()
+        except (SandboxConfigurationError, PreviewLaunchError) as exc:
+            raise AgentWorkflowError(
+                f"Vercel Sandbox preview could not stop: {exc}"
+            ) from exc
+        except RuntimeError as exc:
+            raise AgentWorkflowError(
+                f"Vercel Sandbox request failed while stopping: {exc}"
+            ) from exc
 
     async def ensure_preview(self, agent_id: str, email: str):
-        self._require_isolated_preview_runner()
         async with self._agent_lock(agent_id):
             project = self._get_project(agent_id, email)
             todos = self._load_todos(project)
             responses = self._load_responses(project)
-            if responses.get("preview"):
-                if self.local_previews.get_port(agent_id) is not None:
-                    return responses["preview"]
+            preview_state = responses.get("preview")
+            if preview_state:
+                if (
+                    (
+                        isinstance(preview_state, dict)
+                        and preview_state.get("runner") == "vercel"
+                    )
+                    or self.local_previews.get_port(agent_id) is not None
+                ):
+                    return preview_state
                 responses["preview"] = None
                 self._append_event(responses, "preview_stopped", {})
                 self._save_state(agent_id, email, todos, responses)
@@ -1279,7 +1356,6 @@ class AgentManager:
         install_command: list[str] | None = None,
         cwd: str = "/workspace",
     ):
-        self._require_isolated_preview_runner()
         if (
             not command_args
             or len(command_args) > 64
@@ -1308,19 +1384,29 @@ class AgentManager:
         preview = None
         try:
             await self._restore_local_workspace(agent_id, responses)
-            preview = await self.local_previews.start(
-                agent_id,
-                self._workspace_path(agent_id),
-                command_args,
-                install_command=install_command,
-                cwd=cwd,
-            )
+            if self._uses_isolated_preview_runner():
+                preview = await self._start_isolated_preview(
+                    agent_id,
+                    responses,
+                    command_args,
+                    install_command=install_command,
+                    cwd=cwd,
+                )
+            else:
+                preview = await self.local_previews.start(
+                    agent_id,
+                    self._workspace_path(agent_id),
+                    command_args,
+                    install_command=install_command,
+                    cwd=cwd,
+                )
+                preview["runner"] = "local"
             responses["preview"] = preview
             self._append_event(responses, "preview_started", preview)
             try:
                 self._save_state(agent_id, email, todos, responses)
             except Exception:
-                await self.local_previews.stop(agent_id)
+                await self._stop_preview_runtime(agent_id, preview)
                 responses["preview"] = None
                 raise
         except WorkspaceStorageError as exc:
@@ -1337,6 +1423,12 @@ class AgentManager:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return preview
 
+    async def _stop_preview_runtime(self, agent_id: str, preview: dict):
+        if preview.get("runner") == "vercel":
+            await self._stop_isolated_preview(agent_id, preview)
+            return True
+        return await self.local_previews.stop(agent_id)
+
     async def stop_preview(self, agent_id: str, email: str):
         async with self._agent_lock(agent_id):
             return await self._stop_preview(agent_id, email)
@@ -1347,7 +1439,10 @@ class AgentManager:
         responses = self._load_responses(project)
         if responses.get("preview"):
             try:
-                stopped = await self.local_previews.stop(agent_id)
+                stopped = await self._stop_preview_runtime(
+                    agent_id,
+                    responses["preview"],
+                )
             except LocalPreviewError as exc:
                 raise AgentWorkflowError(str(exc)) from exc
             if not stopped:
@@ -2152,7 +2247,15 @@ class AgentManager:
             else:
                 result["preview"] = None
 
-            if browser_check_requested:
+            if browser_check_requested and self._uses_isolated_preview_runner():
+                await emit_event({
+                    "type": "status",
+                    "text": (
+                        "The preview is running in Vercel Sandbox. Automated "
+                        "PyQt browser checks are available only on a local desktop."
+                    ),
+                })
+            elif browser_check_requested:
                 preview = result.get("preview")
                 if preview:
                     await emit_event({

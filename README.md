@@ -87,10 +87,9 @@ rendering in the web app does not require PyQt6.
 
 ## Render deployment and preview safety
 
-`render.yaml` configures the TAUT web service, but agent previews are deliberately
-disabled when `RENDER` is set. The current preview runner launches project
-commands with the backend service's operating-system permissions; a separate
-preview hostname would isolate browser origins, not those processes. Do not
-expose previews on a shared Render service until they run in a separately
-isolated preview worker or sandbox. Local previews remain available for trusted
-workspaces during development.
+`render.yaml` configures the TAUT web service. On Render, project files are
+copied into a per-agent Vercel Sandbox before preview commands run; project
+commands are not launched in the shared TAUT service. Configure
+`VERCEL_TOKEN`, `VERCEL_TEAM_ID`, and `VERCEL_PROJECT_ID` in Render's environment
+settings. Keep these credentials private and rotate them if exposed. Local
+development continues to use loopback previews for trusted workspaces.

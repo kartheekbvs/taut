@@ -24,13 +24,17 @@ from agents.storage import WorkspaceStorage
 from llm.llm import LLMClient
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
+from sandbox.workspace import RemoteWorkspace
 from openai import APIConnectionError, RateLimitError
 from taut_mcp.server.tools.browser import (
     _same_origin,
     register_browser_tools,
 )
 from taut_mcp.server.tools.files import register_file_tools
-from taut_mcp.server.tools.preview import register_preview_tools
+from taut_mcp.server.tools.preview import (
+    register_preview_tools,
+    start_sandbox_preview,
+)
 
 
 class FakeSession:
@@ -120,6 +124,25 @@ class FakeFileSystem:
         ]
 
     async def mkdir(self, path, recursive=False):
+        return None
+
+    async def write_bytes(self, path, content):
+        self.files[path] = content
+
+
+class FakeRemoteFileSystem:
+    def __init__(self):
+        self.files = {"/workspace/stale.txt": b"old"}
+
+    async def remove(self, path, recursive=False, missing_ok=False):
+        if path not in self.files and path != "/workspace" and not missing_ok:
+            raise FileNotFoundError(path)
+        if path == "/workspace" and recursive:
+            self.files.clear()
+        else:
+            self.files.pop(path, None)
+
+    async def mkdir(self, _path, recursive=False):
         return None
 
     async def write_bytes(self, path, content):
@@ -1077,26 +1100,139 @@ class AgentPreviewTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await previews.stop("agent-1"))
             self.assertFalse(await previews.stop("agent-1"))
 
-    async def test_render_preview_is_disabled_without_isolated_runner(self):
-        manager = AgentManager(None, None)
-        manager._get_project = lambda *_args: self.fail(
-            "Render preview must be refused before loading a project"
+    async def test_remote_workspace_replaces_files_safely(self):
+        filesystem = FakeRemoteFileSystem()
+        workspace = RemoteWorkspace(SimpleNamespace(fs=filesystem))
+
+        with self.assertRaises(ValueError):
+            await workspace.replace_files({"../outside.txt": b"unsafe"})
+        self.assertIn("/workspace/stale.txt", filesystem.files)
+
+        await workspace.replace_files({
+            "frontend/index.html": b"<h1>Preview</h1>",
+            "logo.png": b"\x00\x01",
+        })
+
+        self.assertEqual(
+            filesystem.files,
+            {
+                "/workspace/frontend/index.html": b"<h1>Preview</h1>",
+                "/workspace/logo.png": b"\x00\x01",
+            },
         )
+
+    async def test_isolated_preview_uploads_workspace_before_launch(self):
+        manager = AgentManager(None, None)
+        manager._workspace_contents = AsyncMock(return_value={
+            "frontend/index.html": b"<h1>Preview</h1>",
+        })
+
+        @asynccontextmanager
+        async def fake_mcp_session(*_args, **_kwargs):
+            yield object()
+
+        manager._mcp_session = fake_mcp_session
+        filesystem = FakeRemoteFileSystem()
+        sandbox = SimpleNamespace(fs=filesystem)
+
+        @asynccontextmanager
+        async def fake_sandbox_context(_agent_id):
+            yield sandbox, True
+
+        launch = AsyncMock(return_value={
+            "url": "https://sandbox.example.test",
+            "port": 30000,
+        })
+        with (
+            patch("agents.manager.get_project_sandbox", fake_sandbox_context),
+            patch("agents.manager.start_sandbox_preview", launch),
+        ):
+            preview = await manager._start_isolated_preview(
+                "agent-1",
+                {},
+                ["python", "-m", "http.server", "{port}"],
+                install_command=None,
+                cwd="/workspace",
+            )
+
+        self.assertEqual(preview["runner"], "vercel")
+        self.assertEqual(
+            filesystem.files["/workspace/frontend/index.html"],
+            b"<h1>Preview</h1>",
+        )
+        launch.assert_awaited_once_with(
+            sandbox,
+            ["python", "-m", "http.server", "{port}"],
+            cwd="/workspace",
+            install_command=None,
+        )
+
+    async def test_render_preview_uses_isolated_sandbox_runner(self):
+        manager = AgentManager(None, None)
+        project = {
+            "id": "agent-1",
+            "todos": [],
+            "responses": {
+                "messages": [],
+                "task_outputs": {},
+                "events": [],
+                "selected_files": [],
+                "workspace_snapshot": {"id": "checkpoint"},
+                "preview": None,
+            },
+        }
+        manager._get_project = lambda *_args: project
+        manager._save_state = lambda *_args: None
+        manager._restore_local_workspace = AsyncMock(return_value=[])
+        isolated_start = AsyncMock(return_value={
+            "url": "https://sandbox.example.test",
+            "port": 30000,
+            "runner": "vercel",
+        })
+        manager._start_isolated_preview = isolated_start
+
         with patch.dict("os.environ", {"RENDER": "true"}):
-            with self.assertRaisesRegex(
-                AgentWorkflowError,
-                "disabled on Render until an isolated preview runner",
-            ):
-                await manager.ensure_preview("agent-1", "user@example.test")
-            with self.assertRaisesRegex(
-                AgentWorkflowError,
-                "disabled on Render until an isolated preview runner",
-            ):
-                await manager._start_preview(
+            with patch.object(
+                manager.local_previews,
+                "start",
+                new_callable=AsyncMock,
+            ) as local_start:
+                preview = await manager._start_preview(
                     "agent-1",
-                    "workspace",
-                    [sys.executable, "-m", "http.server", "{port}"],
+                    "user@example.test",
+                    ["npm", "run", "dev", "--", "--port", "{port}"],
+                    cwd="/workspace/frontend",
                 )
+
+        self.assertEqual(preview["runner"], "vercel")
+        isolated_start.assert_awaited_once()
+        local_start.assert_not_awaited()
+
+    async def test_render_preview_reuses_saved_sandbox_url(self):
+        manager = AgentManager(None, None)
+        preview = {
+            "url": "https://sandbox.example.test",
+            "port": 30000,
+            "runner": "vercel",
+        }
+        project = {
+            "id": "agent-1",
+            "todos": [],
+            "responses": {
+                "messages": [],
+                "task_outputs": {},
+                "events": [],
+                "selected_files": [],
+                "workspace_snapshot": {"id": "checkpoint"},
+                "preview": preview,
+            },
+        }
+        manager._get_project = lambda *_args: project
+
+        with patch.dict("os.environ", {"RENDER": "true"}):
+            result = await manager.ensure_preview("agent-1", "user@example.test")
+
+        self.assertEqual(result, preview)
 
     async def test_local_preview_supports_selector_event_loop(self):
         async def run_preview():
@@ -1151,6 +1287,46 @@ class AgentPreviewTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIsNotNone(state["preview"])
         self.assertFalse(state["stop_requested"])
+
+    async def test_preview_tool_cleans_up_command_when_route_is_missing(self):
+        class SandboxWithoutRoutes(FakeSandbox):
+            async def update(self, ports):
+                self.ports = ports
+                self.routes = []
+
+        sandbox = SandboxWithoutRoutes()
+        with self.assertRaisesRegex(
+            RuntimeError,
+            "Vercel did not provide a URL",
+        ):
+            await start_sandbox_preview(
+                sandbox,
+                ["python", "-m", "http.server", "{port}"],
+            )
+
+        self.assertEqual(sandbox.ports, [])
+        self.assertEqual(sandbox.commands["command-1"].returncode, 0)
+
+    async def test_isolated_preview_stop_closes_port_and_sandbox(self):
+        manager = AgentManager(None, None)
+        sandbox = SimpleNamespace(stop=AsyncMock())
+
+        @asynccontextmanager
+        async def fake_sandbox_context(_agent_id):
+            yield sandbox, False
+
+        preview = {"command_id": "command-1"}
+        with (
+            patch("agents.manager.get_project_sandbox", fake_sandbox_context),
+            patch(
+                "agents.manager.stop_sandbox_preview",
+                new_callable=AsyncMock,
+            ) as stop_command,
+        ):
+            await manager._stop_isolated_preview("agent-1", preview)
+
+        stop_command.assert_awaited_once_with(sandbox, preview)
+        sandbox.stop.assert_awaited_once()
 
     async def test_binary_file_tool_triggers_workspace_checkpoint(self):
         completions = FakeCompletions()

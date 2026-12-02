@@ -58,23 +58,32 @@ async def start_sandbox_preview(
             )
 
     await sandbox.update(ports=[port])
-    command_process = await sandbox.create_command(
-        command=args[0],
-        args=args[1:],
-        cwd=working_directory,
-        env={"PORT": str(port), "HOST": "0.0.0.0"},
-    )
-    await command_process.refresh()
-    if command_process.returncode is not None:
-        raise PreviewLaunchError(
-            f"Preview command exited with code {command_process.returncode}"
+    command_process = None
+    try:
+        command_process = await sandbox.create_command(
+            command=args[0],
+            args=args[1:],
+            cwd=working_directory,
+            env={"PORT": str(port), "HOST": "0.0.0.0"},
         )
-    route = next(
-        (route for route in sandbox.routes if route.port == port),
-        None,
-    )
-    if route is None:
-        raise PreviewLaunchError("Vercel did not provide a URL for the preview port")
+        await command_process.refresh()
+        if command_process.returncode is not None:
+            raise PreviewLaunchError(
+                f"Preview command exited with code {command_process.returncode}"
+            )
+        route = next(
+            (route for route in sandbox.routes if route.port == port),
+            None,
+        )
+        if route is None:
+            raise PreviewLaunchError("Vercel did not provide a URL for the preview port")
+    except BaseException:
+        try:
+            if command_process and command_process.returncode is None:
+                await command_process.terminate()
+        finally:
+            await sandbox.update(ports=[])
+        raise
 
     return {
         "url": route.url,
