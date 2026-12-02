@@ -21,6 +21,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from openai import APIError
 from mcp.shared.exceptions import McpError
+from vercel.sandbox import SandboxError
 
 from agents.context import (
     AGENT_CONTEXT_WINDOW_TOKENS,
@@ -1245,6 +1246,68 @@ class AgentManager:
     def _uses_isolated_preview_runner():
         return bool(os.getenv("RENDER"))
 
+    @staticmethod
+    def _sandbox_preview_command(command_args: list[str]):
+        command = list(command_args)
+        executable = command[0].replace("\\", "/").rsplit("/", 1)[-1].casefold()
+        if executable.endswith(".exe"):
+            executable = executable[:-4]
+        if (
+            executable in {"python", "python3"}
+            or re.fullmatch(r"python3(?:\.\d+)+", executable)
+        ):
+            command[0] = "python3"
+        return command
+
+    @staticmethod
+    def _isolated_fastapi_install_command(files: set[str], cwd: str):
+        working_directory = posixpath.relpath(cwd, "/workspace")
+        requirement_files = []
+        project_files = []
+        if working_directory != ".":
+            requirement_files.append(
+                posixpath.join(working_directory, "requirements.txt")
+            )
+            project_files.append(
+                posixpath.join(working_directory, "pyproject.toml")
+            )
+        requirement_files.append("requirements.txt")
+        project_files.append("pyproject.toml")
+
+        for path in requirement_files:
+            if path in files:
+                relative_path = posixpath.relpath(path, working_directory)
+                return [
+                    "python3",
+                    "-m",
+                    "pip",
+                    "install",
+                    "-r",
+                    relative_path,
+                ]
+        for path in project_files:
+            if path in files:
+                project_directory = posixpath.dirname(path) or "."
+                install_target = posixpath.relpath(
+                    project_directory,
+                    working_directory,
+                )
+                return [
+                    "python3",
+                    "-m",
+                    "pip",
+                    "install",
+                    install_target,
+                ]
+        return [
+            "python3",
+            "-m",
+            "pip",
+            "install",
+            "fastapi",
+            "uvicorn[standard]",
+        ]
+
     async def _start_isolated_preview(
         self,
         agent_id: str,
@@ -1260,15 +1323,26 @@ class AgentManager:
             restore_workspace=False,
         ) as session:
             files = await self._workspace_contents(session)
+        sandbox_command = self._sandbox_preview_command(command_args)
+        sandbox_install_command = install_command
+        if (
+            sandbox_install_command is None
+            and len(sandbox_command) > 2
+            and sandbox_command[1:3] == ["-m", "uvicorn"]
+        ):
+            sandbox_install_command = self._isolated_fastapi_install_command(
+                set(files),
+                cwd,
+            )
         try:
             async with get_project_sandbox(agent_id) as (sandbox, _created):
                 try:
                     await RemoteWorkspace(sandbox).replace_files(files)
                     preview = await start_sandbox_preview(
                         sandbox,
-                        command_args,
+                        sandbox_command,
                         cwd=cwd,
-                        install_command=install_command,
+                        install_command=sandbox_install_command,
                     )
                     sandbox_url = preview.get("url")
                     parsed_url = (
@@ -1301,6 +1375,10 @@ class AgentManager:
             raise AgentWorkflowError(
                 f"Vercel Sandbox preview could not start: {exc}"
             ) from exc
+        except SandboxError as exc:
+            raise AgentWorkflowError(
+                f"Vercel Sandbox rejected the preview request: {exc}"
+            ) from exc
         except RuntimeError as exc:
             raise AgentWorkflowError(
                 f"Vercel Sandbox request failed: {exc}"
@@ -1315,7 +1393,11 @@ class AgentManager:
             async with get_project_sandbox(agent_id) as (sandbox, _created):
                 await stop_sandbox_preview(sandbox, preview)
                 await sandbox.stop()
-        except (SandboxConfigurationError, PreviewLaunchError) as exc:
+        except (
+            SandboxConfigurationError,
+            PreviewLaunchError,
+            SandboxError,
+        ) as exc:
             raise AgentWorkflowError(
                 f"Vercel Sandbox preview could not stop: {exc}"
             ) from exc

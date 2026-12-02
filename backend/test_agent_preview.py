@@ -1125,7 +1125,8 @@ class AgentPreviewTests(unittest.IsolatedAsyncioTestCase):
     async def test_isolated_preview_uploads_workspace_before_launch(self):
         manager = AgentManager(None, None)
         manager._workspace_contents = AsyncMock(return_value={
-            "frontend/index.html": b"<h1>Preview</h1>",
+            "backend/main.py": b"from fastapi import FastAPI\napp = FastAPI()",
+            "backend/requirements.txt": b"fastapi\nuvicorn[standard]\n",
         })
 
         @asynccontextmanager
@@ -1151,21 +1152,46 @@ class AgentPreviewTests(unittest.IsolatedAsyncioTestCase):
             preview = await manager._start_isolated_preview(
                 "agent-1",
                 {},
-                ["python", "-m", "http.server", "{port}"],
+                [
+                    "/opt/render/project/src/.venv/bin/python3.13",
+                    "-m",
+                    "uvicorn",
+                    "main:app",
+                    "--port",
+                    "{port}",
+                ],
                 install_command=None,
-                cwd="/workspace",
+                cwd="/workspace/backend",
             )
 
         self.assertEqual(preview["runner"], "vercel")
         self.assertEqual(
-            filesystem.files["/workspace/frontend/index.html"],
-            b"<h1>Preview</h1>",
+            filesystem.files["/workspace/backend/main.py"],
+            b"from fastapi import FastAPI\napp = FastAPI()",
+        )
+        self.assertIn(
+            "/workspace/backend/requirements.txt",
+            filesystem.files,
         )
         launch.assert_awaited_once_with(
             sandbox,
-            ["python", "-m", "http.server", "{port}"],
-            cwd="/workspace",
-            install_command=None,
+            [
+                "python3",
+                "-m",
+                "uvicorn",
+                "main:app",
+                "--port",
+                "{port}",
+            ],
+            cwd="/workspace/backend",
+            install_command=[
+                "python3",
+                "-m",
+                "pip",
+                "install",
+                "-r",
+                "requirements.txt",
+            ],
         )
 
     async def test_render_preview_uses_isolated_sandbox_runner(self):
