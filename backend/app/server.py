@@ -643,6 +643,48 @@ def create_agent(agent_id: str, request: Request):
         "agent_name": created_agent["title"],
     }
 
+@app.post("/api/create_agent_name/{agent_id}")
+async def create_agent_name(
+    agent_id: str,
+    req: ChatTitleRequest,
+    request: Request,
+):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    if not req.user_prompt.strip():
+        raise HTTPException(status_code=400, detail="Prompt cannot be empty")
+
+    agent_result = (
+        sup.table("taut_projects")
+        .select("title")
+        .eq("id", agent_id)
+        .eq("email", email)
+        .limit(1)
+        .execute()
+    )
+    if not agent_result.data:
+        raise HTTPException(status_code=404, detail="Agent not found")
+
+    title = agent_result.data[0].get("title") or "New Agent"
+    if title.strip().casefold() != "new agent":
+        return {"agent_name": title}
+
+    new_title = (await llm.helper_llm(req.user_prompt)).strip()
+    if not new_title:
+        raise HTTPException(status_code=502, detail="Could not generate an agent name")
+    update_result = (
+        sup.table("taut_projects")
+        .update({"title": new_title})
+        .eq("id", agent_id)
+        .eq("email", email)
+        .select("title")
+        .execute()
+    )
+    if not update_result.data:
+        raise HTTPException(status_code=500, detail="Could not save the agent name")
+    return {"agent_name": update_result.data[0]["title"]}
+
 @app.get("/api/load_agents")
 def load_agents(request: Request):
     if not request.session.get("email"):

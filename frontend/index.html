@@ -18,14 +18,14 @@
         <div class="chat_history">
             <button onclick="newChat()">+ New Chat</button>
             <button onclick="newAgent().catch(showAgentError)">+ New Agent</button>
-            <section class="history-section chat-history-section">
-                <h2 class="history-heading">Chat History</h2>
+            <details class="history-section chat-history-section" open>
+                <summary class="history-heading">Recent Chats</summary>
                 <div class="previous-chats history-list"></div>
-            </section>
-            <section class="history-section agent-history-section">
-                <h2 class="history-heading">Agent History</h2>
+            </details>
+            <details class="history-section agent-history-section" open>
+                <summary class="history-heading">Recent Agents</summary>
                 <div class="previous-agents history-list"></div>
-            </section>
+            </details>
         </div>
 
         <!-- Right 70% Area -->
@@ -411,6 +411,7 @@
             let stopped = false;
 
             try {
+                await nameAgentFromPrompt(agent_id, text);
                 const response = await fetch(
                     `/api/agents/${encodeURIComponent(agent_id)}/plan`,
                     {
@@ -525,6 +526,32 @@
             };
             document.querySelector(".previous-agents").append(new_element);
             await openAgent(agent.agent_id, agent.agent_name, new_element);
+        }
+
+        async function nameAgentFromPrompt(agent_id, prompt_text)
+        {
+            try {
+                const response = await fetch(
+                    `/api/create_agent_name/${encodeURIComponent(agent_id)}`,
+                    {
+                        method: "POST",
+                        headers: {"Content-Type": "application/json"},
+                        body: JSON.stringify({user_prompt: prompt_text})
+                    }
+                );
+                if (!response.ok) throw new Error("Could not generate agent name");
+                const result = await response.json();
+                const agent_name = result.agent_name || "Agent";
+                const link = document.querySelector(
+                    `.previous-agents a[data-agent-id="${CSS.escape(agent_id)}"]`
+                );
+                if (link) link.textContent = agent_name;
+                if (current_agent_id === agent_id) {
+                    document.getElementById("agentTitle").textContent = agent_name;
+                }
+            } catch (error) {
+                console.warn("Could not set agent name", error);
+            }
         }
 
         async function openAgent(agent_id, agent_name = "Agent", clicked_element = null, updateUrl = true)
@@ -658,6 +685,7 @@
             let error_message = "";
 
             try {
+                await nameAgentFromPrompt(agent_id, text);
                 const response = await fetch("/agent/" + encodeURIComponent(agent_id), {
                     method: "POST",
                     headers: {"Content-Type": "application/json"},

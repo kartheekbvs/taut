@@ -75,6 +75,10 @@ main {
     flex-direction: column;
 }
 
+.history-section:not([open]) {
+    flex: 0 0 auto;
+}
+
 .history-heading {
     margin: 4px 0 8px;
     padding: 8px 10px;
@@ -84,6 +88,22 @@ main {
     letter-spacing: 0.09em;
     text-transform: uppercase;
     border-bottom: 1px solid #383838;
+    cursor: pointer;
+    list-style: none;
+}
+
+.history-heading::-webkit-details-marker {
+    display: none;
+}
+
+.history-heading::before {
+    content: "▾";
+    display: inline-block;
+    width: 16px;
+}
+
+.history-section:not([open]) > .history-heading::before {
+    content: "▸";
 }
 
 .agent-history-section .history-heading {
