@@ -874,6 +874,11 @@ class AgentManager:
                     delta = chunk.choices[0].delta
                     if delta.content:
                         content_parts.append(delta.content)
+                        await emit_event({
+                            "type": "response_delta",
+                            "task_id": task["id"],
+                            "text": delta.content,
+                        })
                     for call_delta in delta.tool_calls or []:
                         call = tool_calls_by_index.setdefault(
                             call_delta.index,
@@ -907,12 +912,6 @@ class AgentManager:
             if not tool_calls:
                 if not assistant_content:
                     raise AgentWorkflowError("Task executor returned an empty response")
-                for part in content_parts:
-                    await emit_event({
-                        "type": "response_delta",
-                        "task_id": task["id"],
-                        "text": part,
-                    })
                 await record_response(assistant_content)
                 return assistant_content
 

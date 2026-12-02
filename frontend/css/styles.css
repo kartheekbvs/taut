@@ -383,6 +383,39 @@ main {
     flex: 0 0 auto;
 }
 
+.agent-file-open {
+    border: 0;
+    padding: 2px 4px;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.agent-file-open:hover {
+    text-decoration: underline;
+}
+
+.agent-file-preview {
+    margin-top: 16px;
+    border-top: 1px solid #8885;
+    padding-top: 8px;
+}
+
+#agent-file-preview-content pre {
+    max-height: 50vh;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+#agent-file-preview-content img,
+#agent-file-preview-content iframe {
+    max-width: 100%;
+    min-height: 240px;
+    border: 0;
+}
+
 .agent-preview-controls {
     display: flex;
     flex-direction: column;

@@ -196,12 +196,40 @@ async def get_response(req: ChatRequest, request: Request):
     chat_row = chat_result.data[0]
     messages = chat_messages_from_row(chat_row)
     messages.append({"role": "user", "content": req.user_prompt})
-    response = await llm.generate(req.user_prompt, req.effort)
-    messages.append({"role": "assistant", "content": response})
-    sup.table("taut_chats").update({
-        "content": json.dumps(messages, ensure_ascii=False),
-    }).eq("chat_id", req.chat_id).eq("email", email).execute()
-    return {"Response" : response}
+
+    async def stream_chat():
+        parts = []
+        try:
+            stream = await llm.create_completion(
+                model=llm.model,
+                messages=messages,
+                reasoning_effort=req.effort,
+                stream=True,
+            )
+            async for chunk in stream:
+                if not chunk.choices:
+                    continue
+                text = chunk.choices[0].delta.content
+                if text:
+                    parts.append(text)
+                    yield f"data: {json.dumps({'type': 'delta', 'text': text}, ensure_ascii=False)}\n\n"
+            response_text = "".join(parts)
+            messages.append({"role": "assistant", "content": response_text})
+            sup.table("taut_chats").update({
+                "content": json.dumps(messages, ensure_ascii=False),
+            }).eq("chat_id", req.chat_id).eq("email", email).execute()
+            yield f"data: {json.dumps({'type': 'complete'}, ensure_ascii=False)}\n\n"
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Chat response stream failed")
+            yield f"data: {json.dumps({'type': 'error', 'message': 'The response could not be completed. Please try again.'})}\n\n"
+
+    return StreamingResponse(
+        stream_chat(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 @app.post("/api/create_chat")
 def create_chat(req: CreateCHAT, request: Request):
     email = request.session.get("email")

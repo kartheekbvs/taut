@@ -161,6 +161,10 @@
                     <div class="window-body">
                         <button type="button" onclick="createAgentCheckpoint()">Save checkpoint</button>
                         <div class="agent-file-tree" id="agent-files"></div>
+                        <section class="agent-file-preview" aria-live="polite">
+                            <h3 id="agent-file-preview-title">File preview</h3>
+                            <div id="agent-file-preview-content">Select a file to preview it.</div>
+                        </section>
                     </div>
                 </div>
             </div>
@@ -175,6 +179,8 @@
         const agent_tasks = new Map();
         const agent_files = new Map();
         const agent_previews = new Map();
+        let agent_file_preview_object_url = null;
+        let agent_file_preview_request = 0;
         async function sendPreviewActivity(agent_id) {
             const browserPanel = document.getElementById("panel-agent-browser");
             if (!agent_id || document.hidden || !agent_previews.get(agent_id) ||
@@ -194,6 +200,7 @@
         const agent_state_pollers = new Map();
         const agent_selected_files = new Map();
         const agent_tool_activity = new Map();
+        let chat_streaming = false;
 
         function setAgentRunning(agent_id, running)
         {
@@ -1066,18 +1073,82 @@
                     item.classList.add("agent-folder");
                     item.textContent = path;
                 } else {
+                    const openButton = document.createElement("button");
+                    openButton.type = "button";
+                    openButton.className = "agent-file-open";
+                    openButton.textContent = path;
+                    openButton.onclick = () => previewAgentFile(path);
                     const label = document.createElement("label");
                     const checkbox = document.createElement("input");
                     checkbox.type = "checkbox";
                     checkbox.value = path;
                     checkbox.checked = selected.has(path);
                     checkbox.onchange = saveAgentFileSelection;
-                    label.append(checkbox, document.createTextNode(` ${path}`));
-                    item.append(label);
+                    label.append(checkbox, document.createTextNode(" Select"));
+                    item.append(openButton, label);
                 }
                 list.append(item);
             }
             container.append(list);
+        }
+
+        async function previewAgentFile(path)
+        {
+            const request_id = ++agent_file_preview_request;
+            const agent_id = current_agent_id;
+            if (!agent_id) return;
+            const title = document.getElementById("agent-file-preview-title");
+            const content = document.getElementById("agent-file-preview-content");
+            if (agent_file_preview_object_url) {
+                URL.revokeObjectURL(agent_file_preview_object_url);
+                agent_file_preview_object_url = null;
+            }
+            title.textContent = path;
+            content.replaceChildren();
+            content.textContent = "Loading file...";
+            try {
+                const encodedPath = path.split("/").map(encodeURIComponent).join("/");
+                const response = await fetch(
+                    `/api/agents/${encodeURIComponent(agent_id)}/files/${encodedPath}`
+                );
+                if (!response.ok) throw new Error(await getErrorMessage(response, "Could not load file"));
+                if (request_id !== agent_file_preview_request || agent_id !== current_agent_id) return;
+                const mime = response.headers.get("content-type") || "";
+                content.replaceChildren();
+                if (mime.startsWith("image/")) {
+                    const image = document.createElement("img");
+                    const object_url = URL.createObjectURL(await response.blob());
+                    if (request_id !== agent_file_preview_request) {
+                        URL.revokeObjectURL(object_url);
+                        return;
+                    }
+                    agent_file_preview_object_url = object_url;
+                    image.src = agent_file_preview_object_url;
+                    image.alt = path;
+                    content.append(image);
+                } else if (mime === "application/pdf") {
+                    const frame = document.createElement("iframe");
+                    const object_url = URL.createObjectURL(await response.blob());
+                    if (request_id !== agent_file_preview_request) {
+                        URL.revokeObjectURL(object_url);
+                        return;
+                    }
+                    agent_file_preview_object_url = object_url;
+                    frame.src = agent_file_preview_object_url;
+                    frame.title = path;
+                    content.append(frame);
+                } else if (mime.startsWith("text/") || /json|javascript|xml|yaml|toml/.test(mime)) {
+                    const source = document.createElement("pre");
+                    source.textContent = await response.text();
+                    content.append(source);
+                } else {
+                    content.textContent = `Preview is not available for ${mime || "this file type"}.`;
+                }
+            } catch (error) {
+                if (request_id === agent_file_preview_request && agent_id === current_agent_id) {
+                    content.textContent = error.message || "Could not preview file.";
+                }
+            }
         }
 
         async function saveAgentFileSelection()
@@ -1319,45 +1390,59 @@
             const user = document.getElementById("user");
             const user_prompts = user.value;
             const effort = document.getElementById("effort").value;
-            if (!current_chat_id || !user_prompts.trim()) {
+            if (chat_streaming || !current_chat_id || !user_prompts.trim()) {
                 return;
             }
+            chat_streaming = true;
+            const sendButton = document.querySelector("#panel-chat .chat-composer button");
+            sendButton.disabled = true;
+            const chat_id = current_chat_id;
+            const chatBox = document.querySelector(".chat-messages");
+            const userMessage = document.createElement("p");
+            userMessage.className = "chat-message user-message";
+            userMessage.textContent = user_prompts;
+            const assistantMessage = document.createElement("p");
+            assistantMessage.className = "chat-message assistant-message";
+            chatBox.append(userMessage, assistantMessage);
+            assistantMessage.scrollIntoView({block: "end"});
             const active_link = document.querySelector(".previous-chats a.active");
-            const name_response = await fetch(
-                "/api/create_chat_name/" + encodeURIComponent(current_chat_id),
-                {
+            try {
+                const name_response = await fetch(
+                    "/api/create_chat_name/" + encodeURIComponent(chat_id),
+                    {
+                        method: "POST",
+                        headers: {"Content-Type": "application/json"},
+                        body: JSON.stringify({user_prompt: user_prompts})
+                    }
+                );
+                if (!name_response.ok) throw new Error("Could not create a chat name");
+                const name_data = await name_response.json();
+                if (active_link) active_link.textContent = name_data.chat_name;
+                document.getElementById("tabTitle").textContent = name_data.chat_name;
+
+                const response = await fetch("/chat", {
                     method: "POST",
                     headers: {"Content-Type": "application/json"},
-                    body: JSON.stringify({user_prompt: user_prompts})
-                }
-            );
-            if (!name_response.ok) {
-                throw new Error("Could not create a chat name");
+                    body: JSON.stringify({chat_id, user_prompt: user_prompts, effort})
+                });
+                if (!response.ok) throw new Error(await getErrorMessage(response, "Could not send message"));
+                user.value = "";
+                await readAgentEventStream(response, event => {
+                    if (event.type === "delta") {
+                        assistantMessage.textContent += event.text;
+                        assistantMessage.scrollIntoView({block: "end"});
+                    } else if (event.type === "error") {
+                        throw new Error(event.message || "Chat response failed");
+                    }
+                });
+                if (!assistantMessage.textContent) assistantMessage.remove();
+            } catch (error) {
+                assistantMessage.textContent = error.message || "Chat response failed";
+                assistantMessage.classList.add("error-message");
+            } finally {
+                chat_streaming = false;
+                sendButton.disabled = false;
             }
-            const name_data = await name_response.json();
-            if (active_link) {
-                active_link.textContent = name_data.chat_name;
-            }
-            document.getElementById("tabTitle").textContent = name_data.chat_name;
-
-            const data = await fetch("/chat",
-            {
-                "method" : "post",
-                headers: {
-                    "Content-Type": "application/json" 
-                },
-                body: JSON.stringify({
-                    chat_id: current_chat_id,
-                    user_prompt: user_prompts,
-                    effort: effort
-                })
-            });
-            if (!data.ok) {
-                throw new Error("Could not save this chat message");
-            }
-            const result = await data.json();
-            user.value = "";
-            await open_chat(current_chat_id, active_link, false);
         }
 
         async function load_chats()
