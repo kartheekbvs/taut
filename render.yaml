@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: taut
+    runtime: python
+    plan: starter
+    numInstances: 1
+    buildCommand: pip install .
+    startCommand: cd backend && uvicorn app.server:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /
+    envVars:
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: SESSION_COOKIE_SECURE
+        value: "true"
+      - key: base_url
+        sync: false
+      - key: LLM_MODEL
+        sync: false
+      - key: api_key
+        sync: false
+      - key: db_url
+        sync: false
+      - key: db_api
+        sync: false
+      - key: github_client
+        sync: false
+      - key: github_secret
+        sync: false

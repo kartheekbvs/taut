@@ -1,0 +1,96 @@
+# TAUT agent previews
+
+Agent runs use **MED** reasoning by default. The selected effort is passed to both
+planning and implementation, whose system instructions require completing the
+requested work and reporting only verified results.
+
+Each agent's working files are restored from its private Supabase Storage
+checkpoint into `backend/workspaces/<agent_id>/`. MCP file operations use only
+that local directory, and every successful file mutation is checkpointed back
+to Supabase. Use **Save checkpoint** to create a named checkpoint manually.
+When planning, execution, or a manual checkpoint is finished and no preview is
+running, TAUT checkpoints the workspace and removes its local directory. The
+next operation restores it from Supabase; the Files tab reads the saved copy.
+These local workspaces are ignored by Git.
+
+The existing **Send** flow plans and executes the full request. For separate
+task control, `POST /api/agents/{agent_id}/plan` stores a plan without running
+it, and `POST /api/agents/{agent_id}/tasks/{task_id}/run` streams one selected
+task. The plan view exposes a **Run task** action for each pending task.
+Planning and task execution stream user-facing progress and the actionable plan
+to the agent page. The context meter shows an approximate token estimate against
+a 32,000-token working budget by default. Set
+`TAUT_AGENT_CONTEXT_WINDOW_TOKENS` to a value from 4,096 to 128,000 to tune it
+for the configured model. Older complete tool-call rounds are dropped when
+needed, and oversized tool output is clipped. This is a working-context estimate,
+not the provider's exact tokenizer or model limit. Private chain-of-thought is
+not shown. The activity panel reports each tool as it starts and completes,
+without exposing file contents or internal reasoning.
+
+The local MCP harness exposes recursive file listing, bounded/ranged reads,
+`search_files`, `read_selected`, exact-block `apply_patch`, `report_progress`,
+file writes/deletes, and bounded `run_check` options (`python-compile`, `python-unittest`, and
+`pytest`). The check choice is schema-constrained, and recoverable tool errors
+are returned to the model so it can correct the call rather than immediately
+blocking the task. It does not expose an unrestricted shell. Tool outputs are
+capped to keep irrelevant file contents from consuming the agent context. Unit tests and
+pytest execute project code with the backend user's permissions, so use them
+only for workspaces you trust.
+
+After a successful run, TAUT automatically starts a local preview when it finds
+a root or `frontend/` `package.json` with a `dev` or `start` script, or a root/
+`frontend/` `index.html`. Preview dependencies are installed in the local agent
+workspace, and the preview binds to `127.0.0.1`. It appears in the agent's
+**Browser** tab; use **Open preview in a new tab** if the app cannot be embedded.
+Selecting **Browser** also starts a detected preview for an existing workspace.
+Use the preview controls to stop it; selecting **Browser** starts it again.
+While an agent is running, the
+composer switches from **Send** to **Stop agent**. Agent messages, task state,
+and file checkpoints remain associated with that agent ID and refresh while
+its run is active.
+
+Small, single-scope requests use a focused one-step task instead of a separate
+planner call. Multi-part requests and work involving a backend, API, database,
+authentication, or deployment use the planner and execute its saved tasks in
+order. Plans, task statuses, and completed outputs are persisted per agent.
+After reloading an agent, use **Resume saved plan** or resend the original
+request to continue from unfinished tasks; completed tasks and their outputs
+are reused rather than planned or executed again. **Plan tasks** remains
+available when an explicit plan is wanted. Each execution automatically adds
+the persisted plan statuses, blockers, completed-task outputs, and original
+request to the agent context; this memory is derived from the agent's saved
+state and does not need to be pasted manually.
+
+Vercel Sandbox support remains in the repository as a backup, but the default
+agent execution, file tools, and previews do not use it. Local previews execute
+project commands with the backend user's operating-system permissions; only
+run workspaces and dependency scripts you trust.
+
+LLM requests use the same `base_url` and `LLM_MODEL` with round-robin key
+selection across configured `api_key`, legacy `api_key1`, and `api_key2`
+settings. For an explicit transient 429 rate-limit response, the request
+retries once on each other configured key and streams a status update. Billing,
+free-tier, and exhausted-quota errors are not retried on another key; configure
+valid capacity rather than using key rotation to bypass provider allowances.
+
+To let an agent inspect, click, and check console errors in a running preview,
+install the optional local PyQt6 WebEngine companion:
+
+```powershell
+uv sync --extra browser
+```
+
+Ask the agent to check the app in the browser. The companion is opened only for
+those checks and its navigation is restricted to that project's preview origin.
+It requires the TAUT backend to run on a desktop with a GUI; ordinary preview
+rendering in the web app does not require PyQt6.
+
+## Render deployment and preview safety
+
+`render.yaml` configures the TAUT web service, but agent previews are deliberately
+disabled when `RENDER` is set. The current preview runner launches project
+commands with the backend service's operating-system permissions; a separate
+preview hostname would isolate browser origins, not those processes. Do not
+expose previews on a shared Render service until they run in a separately
+isolated preview worker or sandbox. Local previews remain available for trusted
+workspaces during development.

@@ -1,0 +1,617 @@
+from fastapi import FastAPI , Form ,Request
+from database.db import sup
+from llm.llm import LLMClient
+from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.sessions import SessionMiddleware
+import httpx
+from pydantic import BaseModel
+import os 
+from pathlib import Path
+from dotenv import load_dotenv
+from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi import FastAPI, HTTPException, Request
+import asyncio
+import json
+import logging
+import mimetypes
+import secrets
+from typing import Literal
+
+from agents.manager import AgentManager, AgentWorkflowError, PreviewUnavailableError
+from agents.storage import WorkspaceStorageError
+from mcp.shared.exceptions import McpError
+from openai import APIError
+load_dotenv()
+CLIENT_ID = os.getenv("github_client")
+CLIENT_SECRET = os.getenv("github_secret")
+FRONTEND_DIR = Path(__file__).resolve().parents[2] / "frontend"
+class CreateCHAT(BaseModel):
+    id : str
+class ChatRequest(BaseModel):
+    chat_id: str
+    user_prompt: str
+    effort : str = "low"
+class ChatTitleRequest(BaseModel):
+    user_prompt: str
+class AgentRequest(BaseModel):
+    user_prompt: str
+    effort: Literal["low", "medium", "high", "max"] = "medium"
+
+class AgentFileSelectionRequest(BaseModel):
+    selected_files: list[str]
+
+class AgentTaskRunRequest(BaseModel):
+    effort: Literal["low", "medium", "high", "max"] = "medium"
+
+logger = logging.getLogger(__name__)
+
+def chat_messages_from_row(row):
+    content = row.get("content")
+    if not content:
+        return []
+
+    if isinstance(content, list):
+        messages = content
+    elif isinstance(content, str):
+        try:
+            messages = json.loads(content)
+        except json.JSONDecodeError:
+            return [{"role": row.get("role") or "user", "content": content}]
+    else:
+        return []
+
+    if not isinstance(messages, list):
+        return [{"role": row.get("role") or "user", "content": content}]
+
+    return [
+        {"role": message["role"], "content": message["content"]}
+        for message in messages
+        if isinstance(message, dict)
+        and message.get("role") in {"user", "assistant"}
+        and isinstance(message.get("content"), str)
+    ]
+
+llm = LLMClient()
+agent_manager = AgentManager(sup, llm)
+app = FastAPI()
+app.mount("/css", StaticFiles(directory=FRONTEND_DIR / "css"), name="css")
+
+
+def agent_event_stream(run_operation):
+    async def stream_events():
+        queue = asyncio.Queue()
+        finished = object()
+
+        async def emit_event(event):
+            await queue.put(json.dumps(event, ensure_ascii=False))
+
+        async def run_agent():
+            try:
+                await run_operation(emit_event)
+            finally:
+                await queue.put(finished)
+
+        task = asyncio.create_task(run_agent())
+        try:
+            while True:
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=12)
+                except asyncio.TimeoutError:
+                    yield (
+                        "data: "
+                        + json.dumps({"type": "heartbeat"})
+                        + "\n\n"
+                    )
+                    continue
+                if event is finished:
+                    try:
+                        await task
+                    except (
+                        AgentWorkflowError,
+                        WorkspaceStorageError,
+                        APIError,
+                        McpError,
+                        HTTPException,
+                        ValueError,
+                    ) as exc:
+                        yield f"data: {json.dumps({'type': 'error', 'message': str(exc)}, ensure_ascii=False)}\n\n"
+                    except Exception:
+                        logger.exception("Agent event stream failed")
+                        yield (
+                            "data: "
+                            + json.dumps({
+                                "type": "error",
+                                "message": "Agent execution failed. Check backend logs.",
+                            })
+                            + "\n\n"
+                        )
+                    break
+                yield f"data: {event}\n\n"
+        finally:
+            if not task.done():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+
+    return StreamingResponse(
+        stream_events(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+SESSION_SECRET = os.getenv("SESSION_SECRET")
+if not SESSION_SECRET:
+    if os.getenv("RENDER"):
+        raise RuntimeError("SESSION_SECRET must be configured on Render")
+    SESSION_SECRET = secrets.token_urlsafe(32)
+
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=SESSION_SECRET,
+    max_age=60 * 60 * 24,
+    https_only=os.getenv("SESSION_COOKIE_SECURE", "false").casefold() == "true",
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # Allows all origins
+    allow_methods=["*"],  # Allows all HTTP methods (GET, POST, etc.)
+    allow_headers=["*"],  # Allows all headers
+)
+
+@app.get("/")
+async def home(request: Request):
+    if not request.session.get("email"):
+        return FileResponse(FRONTEND_DIR / "auth.html")
+    return FileResponse(FRONTEND_DIR / "index.html")
+
+@app.get("/api/token_count")
+def dashboard():
+    token_count = sup.table("taut_projects").select("active_tokens").execute()
+    return {"token_count" : token_count}
+@app.post("/chat")
+async def get_response(req: ChatRequest, request: Request):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    if not req.user_prompt.strip():
+        raise HTTPException(status_code=400, detail="Prompt cannot be empty")
+
+    chat_result = (
+        sup.table("taut_chats")
+        .select("chat_id, chat_name, role, content")
+        .eq("chat_id", req.chat_id)
+        .eq("email", email)
+        .limit(1)
+        .execute()
+    )
+    if not chat_result.data:
+        raise HTTPException(status_code=404, detail="Chat not found")
+
+    chat_row = chat_result.data[0]
+    messages = chat_messages_from_row(chat_row)
+    messages.append({"role": "user", "content": req.user_prompt})
+    response = await llm.generate(req.user_prompt, req.effort)
+    messages.append({"role": "assistant", "content": response})
+    sup.table("taut_chats").update({
+        "content": json.dumps(messages, ensure_ascii=False),
+    }).eq("chat_id", req.chat_id).eq("email", email).execute()
+    return {"Response" : response}
+@app.post("/api/create_chat")
+def create_chat(req: CreateCHAT, request: Request):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    response = sup.table("taut_chats").insert({
+        "chat_id": req.id,
+        "chat_name": "New Chat",
+        "role": "user",
+        "content": "",
+        "email": email,
+    }).execute()
+    return {"Status" : response}
+@app.get("/api/load_chats")
+def load_chats(request: Request):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    response = (
+        sup.table("taut_chats")
+        .select("chat_id", "chat_name")
+        .eq("email", email)
+        .execute()
+    )
+    chat_data=[]
+    seen = set()
+    for row in response.data:
+        cid = row["chat_id"]
+        if cid not in seen:
+            seen.add(cid)
+            chat_data.append(
+                {
+                    "chat_id" : cid,
+                    "chat_name" : row["chat_name"] or "New Chat"
+                }
+            )
+    return {"chat_data" :chat_data}
+@app.get("/api/get_chat/{chat_id}")
+def get_chat(chat_id: str, request: Request):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    response = (
+        sup.table("taut_chats")
+        .select("role, content")
+        .eq("chat_id", chat_id)
+        .eq("email", email)
+        .limit(1)
+        .execute()
+    )
+    if not response.data:
+        raise HTTPException(status_code=404, detail="Chat not found")
+    return {"messages": chat_messages_from_row(response.data[0])}
+
+@app.get("/chat/{chat_id}")
+async def chat_page(chat_id: str, request: Request):
+    if not request.session.get("email"):
+        return FileResponse(FRONTEND_DIR / "auth.html")
+    return FileResponse(FRONTEND_DIR / "index.html")
+
+@app.get("/agent/{agent_id}")
+async def agent_page(agent_id: str, request: Request):
+    if not request.session.get("email"):
+        return FileResponse(FRONTEND_DIR / "auth.html")
+    return FileResponse(FRONTEND_DIR / "index.html")
+
+@app.get("/api/agents/{agent_id}/state")
+async def get_agent_state(agent_id: str, request: Request):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    try:
+        return await agent_manager.get_state(agent_id, email)
+    except (AgentWorkflowError, WorkspaceStorageError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+@app.post("/agent/{agent_id}")
+async def send_agent_message(agent_id: str, req: AgentRequest, request: Request):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    if not req.user_prompt.strip():
+        raise HTTPException(status_code=400, detail="Prompt cannot be empty")
+
+    agent_manager._get_project(agent_id, email)
+
+    return agent_event_stream(
+        lambda emit: agent_manager.run_prompt(
+            agent_id,
+            email,
+            req.user_prompt,
+            req.effort,
+            on_event=emit,
+        )
+    )
+
+
+@app.post("/api/agents/{agent_id}/plan")
+async def plan_agent(agent_id: str, req: AgentRequest, request: Request):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    if not req.user_prompt.strip():
+        raise HTTPException(status_code=400, detail="Prompt cannot be empty")
+
+    agent_manager._get_project(agent_id, email)
+    return agent_event_stream(
+        lambda emit: agent_manager.create_plan(
+            agent_id,
+            email,
+            req.user_prompt,
+            req.effort,
+            on_event=emit,
+        )
+    )
+
+
+@app.post("/api/agents/{agent_id}/tasks/{task_id}/run")
+async def run_agent_task(
+    agent_id: str,
+    task_id: str,
+    req: AgentTaskRunRequest,
+    request: Request,
+):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    agent_manager._get_project(agent_id, email)
+    return agent_event_stream(
+        lambda emit: agent_manager.run_task(
+            agent_id,
+            email,
+            task_id,
+            req.effort,
+            on_event=emit,
+        )
+    )
+
+@app.post("/api/agents/{agent_id}/stop")
+async def stop_agent(agent_id: str, request: Request):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    return await agent_manager.stop_run(agent_id, email)
+
+@app.post("/api/agents/{agent_id}/files/selection")
+async def save_agent_file_selection(
+    agent_id: str,
+    req: AgentFileSelectionRequest,
+    request: Request,
+):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    try:
+        return await agent_manager.save_file_selection(
+            agent_id,
+            email,
+            req.selected_files,
+        )
+    except (AgentWorkflowError, WorkspaceStorageError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+@app.post("/api/agents/{agent_id}/checkpoint")
+async def checkpoint_agent_workspace(agent_id: str, request: Request):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    try:
+        return await agent_manager.create_checkpoint(agent_id, email)
+    except (AgentWorkflowError, WorkspaceStorageError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+@app.get("/api/agents/{agent_id}/files/{path:path}")
+async def get_agent_saved_file(agent_id: str, path: str, request: Request):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    try:
+        content = await agent_manager.read_saved_file(agent_id, email, path)
+    except (AgentWorkflowError, WorkspaceStorageError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return Response(
+        content=content,
+        media_type=mimetypes.guess_type(path)[0] or "application/octet-stream",
+    )
+
+@app.get("/api/agents/{agent_id}/checkpoints/{checkpoint_id}/files/{path:path}")
+async def get_agent_checkpoint_file(
+    agent_id: str,
+    checkpoint_id: str,
+    path: str,
+    request: Request,
+):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    try:
+        content = await agent_manager.read_checkpoint_file(
+            agent_id,
+            email,
+            checkpoint_id,
+            path,
+        )
+    except (AgentWorkflowError, WorkspaceStorageError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return Response(
+        content=content,
+        media_type=mimetypes.guess_type(path)[0] or "application/octet-stream",
+    )
+
+@app.post("/api/agents/{agent_id}/preview/auto")
+async def ensure_agent_preview(agent_id: str, request: Request):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    try:
+        return await agent_manager.ensure_preview(agent_id, email)
+    except PreviewUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except (AgentWorkflowError, WorkspaceStorageError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+@app.delete("/api/agents/{agent_id}/preview")
+async def stop_agent_preview(agent_id: str, request: Request):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    try:
+        return await agent_manager.stop_preview(agent_id, email)
+    except (AgentWorkflowError, WorkspaceStorageError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+@app.get("/api/github")
+async def github_login():
+    return RedirectResponse(
+        f"https://github.com/login/oauth/authorize?client_id={CLIENT_ID}&scope=user%3Aemail"
+    )
+
+
+@app.get("/api/callback")
+async def github_callback(code: str, request: Request):
+    try:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(20.0, connect=10.0)
+        ) as client:
+            token_res = await client.post(
+                "https://github.com/login/oauth/access_token",
+                headers={"Accept": "application/json"},
+                data={
+                    "client_id": CLIENT_ID,
+                    "client_secret": CLIENT_SECRET,
+                    "code": code,
+                },
+            )
+            token_data = token_res.json()
+            access_token = token_data.get("access_token")
+            if not access_token:
+                raise HTTPException(status_code=400, detail=token_data)
+
+            gh_headers = {
+                "Authorization": f"Bearer {access_token}",
+                "Accept": "application/vnd.github+json",
+            }
+
+            user_res = await client.get(
+                "https://api.github.com/user",
+                headers=gh_headers,
+            )
+            github_user = user_res.json()
+            email = github_user.get("email")
+
+            if not email:
+                emails_res = await client.get(
+                    "https://api.github.com/user/emails",
+                    headers=gh_headers,
+                )
+                if not emails_res.is_success:
+                    raise HTTPException(
+                        status_code=502,
+                        detail="GitHub email lookup failed; reauthorize with the user:email scope.",
+                    )
+                emails = emails_res.json()
+                if not isinstance(emails, list):
+                    raise HTTPException(
+                        status_code=502,
+                        detail="GitHub returned an unexpected email response.",
+                    )
+                email_entries = [entry for entry in emails if isinstance(entry, dict)]
+                primary = next(
+                    (
+                        e["email"]
+                        for e in email_entries
+                        if e.get("primary") and e.get("verified") and e.get("email")
+                    ),
+                    None,
+                )
+                email = primary or next(
+                    (e["email"] for e in email_entries if e.get("email")),
+                    None,
+                )
+    except httpx.TimeoutException as exc:
+        raise HTTPException(
+            status_code=504,
+            detail="GitHub request timed out. Check your internet connection and try again.",
+        ) from exc
+
+    if not email:
+        raise HTTPException(status_code=400, detail="No verified GitHub email found")
+
+    request.session["email"] = email
+    request.session["user"] = github_user.get("login")
+
+    return RedirectResponse("/")
+@app.get("/api/me")
+def get_username(request: Request):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    return {
+        "email": email,
+        "user": request.session.get("user"),
+    }
+@app.post("/api/create_chat_name/{chat_id}")
+async def create_chat_name(
+    chat_id: str,
+    req: ChatTitleRequest,
+    request: Request,
+):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    if not req.user_prompt.strip():
+        raise HTTPException(status_code=400, detail="Prompt cannot be empty")
+
+    chat_result = (
+        sup.table("taut_chats")
+        .select("chat_name")
+        .eq("chat_id", chat_id)
+        .eq("email", email)
+        .limit(1)
+        .execute()
+    )
+    if not chat_result.data:
+        raise HTTPException(status_code=404, detail="Chat not found")
+
+    chat_name = chat_result.data[0].get("chat_name") or "New Chat"
+    if chat_name.strip().casefold() != "new chat":
+        return {"chat_name": chat_name}
+
+    new_name = (await llm.helper_llm(req.user_prompt)).strip()
+    if not new_name:
+        raise HTTPException(status_code=502, detail="Could not generate a chat name")
+
+    update_result = (
+        sup.table("taut_chats")
+        .update({"chat_name": new_name})
+        .eq("chat_id", chat_id)
+        .eq("email", email)
+        .select("chat_name")
+        .execute()
+    )
+    if not update_result.data:
+        raise HTTPException(status_code=500, detail="Could not save the chat name")
+    return {"chat_name": update_result.data[0]["chat_name"]}
+
+@app.post("/api/create_agent/{agent_id}")
+def create_agent(agent_id: str, request: Request):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    response = sup.table("taut_projects").insert(
+        {
+            "id": agent_id,
+            "title": "New Agent",
+            "email": email,
+        }
+    ).select("id", "title").execute()
+    if not response.data:
+        raise HTTPException(status_code=500, detail="Could not create agent")
+
+    created_agent = response.data[0]
+    return {
+        "agent_id": created_agent["id"],
+        "agent_name": created_agent["title"],
+    }
+
+@app.get("/api/load_agents")
+def load_agents(request: Request):
+    if not request.session.get("email"):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    response = (
+        sup.table("taut_projects")
+        .select("id, title")
+        .eq("email", request.session["email"])
+        .execute()
+    )
+    agent_data = []
+    seen = set()
+    for row in response.data or []:
+        agent_id = row.get("id")
+        if agent_id and agent_id not in seen:
+            seen.add(agent_id)
+            agent_data.append({
+                "agent_id": agent_id,
+                "agent_name": row.get("title") or "Agent",
+            })
+    return {"agent_data": agent_data}

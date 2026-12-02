@@ -1,0 +1,18 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Local environment secrets
+.env
+.env.*
+!.env.example
+
+# Virtual environments
+.venv
+
+# Per-agent local workspaces
+backend/workspaces/

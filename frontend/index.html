@@ -1,0 +1,1542 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>TAUT - Home</title>
+    <link rel="stylesheet" href="/css/styles.css?v=4" />
+</head>
+<body>
+    <header>
+        <p>An safe Agent</p>
+        <div class="login-box">
+            <p class="get_name">User Name</p>
+            <a href="dashbord.html">Your Works</a>
+        </div>
+    </header>
+
+    <main>
+        <!-- Left 30% Sidebar -->
+        <div class="chat_history">
+            <button onclick="newChat()">+ New Chat</button>
+            <button onclick="newAgent().catch(showAgentError)">+ New Agent</button>
+            <section class="history-section chat-history-section">
+                <h2 class="history-heading">Chat History</h2>
+                <div class="previous-chats history-list"></div>
+            </section>
+            <section class="history-section agent-history-section">
+                <h2 class="history-heading">Agent History</h2>
+                <div class="previous-agents history-list"></div>
+            </section>
+        </div>
+
+        <!-- Right 70% Area -->
+        <div class="user_chats">
+
+            <!-- Shared Chrome-Style Window -->
+            <div class="tool-window" id="chromeWindow">
+                
+                <!-- Top Tab Bar -->
+                <div class="window-bar">
+                    <div class="window-tab active" id="tab-chat" onclick="switch_tab('chat')">
+                        <span id="tabTitle">Chat</span>
+                        <button class="close-btn" onclick="close_chat(event)">X</button>
+                    </div>
+
+                    <div class="window-tab" id="tab-browser" onclick="switch_tab('browser')">
+                        <span>Browser</span>
+                    </div>
+
+                    <div class="window-tab" id="tab-files" onclick="switch_tab('files')">
+                        <span>Files</span>
+                    </div>
+                </div>
+
+                <!-- Panel 1: Chat Content -->
+                <div class="tab-panel active" id="panel-chat">
+                    <div class="window-body">
+                        <div class="chat-messages"></div>
+                    </div>
+                    <form class="chat-composer" method="post" enctype="multipart/form-data">
+                        <textarea class="chat-input" id="user" name="user_prompt" placeholder="Enter your prompt"></textarea>
+                        <select class="effort-select" id="effort" name="level">
+  <option value="low">LOW</option>
+  <option value="medium">MED</option>
+  <option value="high">high</option>
+  <option value="max">MAX</option>
+</select>
+                        <button type="button" onclick="send()">Send</button>
+                    </form>
+                </div>
+
+                <!-- Panel 2: Reusable Browser Content -->
+                <div class="tab-panel browser-tabs" id="panel-browser">
+                    <div class="window-body">
+                        <!-- Write your own Browser HTML/JS here -->
+                    </div>
+                </div>
+
+                <!-- Panel 3: Reusable Files Content -->
+                <div class="tab-panel files-tab" id="panel-files">
+                    <div class="window-body">
+                        <!-- Write your own Files HTML/JS here -->
+                    </div>
+                </div>
+
+            </div>
+
+            <div class="tool-window agent-window" id="agentWindow">
+                <div class="window-bar">
+                    <div class="window-tab active" id="tab-agent-chat" onclick="switch_tab('agent-chat', 'agentWindow')">
+                        <span id="agentTitle">Agent</span>
+                        <button class="close-btn" onclick="closeAgent(event)">X</button>
+                    </div>
+                    <div class="window-tab" id="tab-agent-browser" onclick="openAgentBrowser()">
+                        <span>Browser</span>
+                    </div>
+                    <div class="window-tab" id="tab-agent-files" onclick="switch_tab('agent-files', 'agentWindow')">
+                        <span>Files</span>
+                    </div>
+                </div>
+
+                <div class="tab-panel active" id="panel-agent-chat">
+                    <div class="window-body">
+                        <div class="agent-todos" id="agent-todos"></div>
+                        <p class="agent-run-status" id="agent-run-status" role="status" aria-live="polite"></p>
+                        <section class="agent-context" id="agent-context" aria-label="Agent context window" hidden>
+                            <div class="agent-context-heading">
+                                <span>Context window</span>
+                                <span id="agent-context-label">Waiting for context estimate</span>
+                            </div>
+                            <progress id="agent-context-progress" max="24000" value="0"></progress>
+                            <p id="agent-context-note"></p>
+                        </section>
+                        <section class="agent-tool-activity" id="agent-tool-activity" hidden>
+                            <h3>Live tool activity</h3>
+                            <ol id="agent-tool-activity-list" aria-live="polite"></ol>
+                        </section>
+                        <div class="chat-messages agent-messages"></div>
+                    </div>
+                    <form class="chat-composer" onsubmit="return false">
+                        <textarea class="chat-input" id="agent-user" placeholder="Enter your prompt"></textarea>
+                        <select class="effort-select" id="agent-effort">
+                            <option value="low">LOW</option>
+                            <option value="medium" selected>MED</option>
+                            <option value="high">HIGH</option>
+                            <option value="max">MAX</option>
+                        </select>
+                        <button type="button" id="agent-plan-button" onclick="planAgent()">Plan tasks</button>
+                        <button
+                            type="button"
+                            id="agent-resume-button"
+                            onclick="resumeAgentPlan()"
+                            hidden
+                        >Resume saved plan</button>
+                        <button type="button" id="agent-send-button" onclick="sendAgent()">Send</button>
+                        <button type="button" id="agent-stop-button" onclick="stopAgent()" hidden>
+                            Stop agent
+                        </button>
+                    </form>
+                </div>
+
+                <div class="tab-panel" id="panel-agent-browser">
+                    <div class="window-body">
+                        <div class="agent-preview-controls">
+                            <h3>Project preview</h3>
+                            <p>Preview runs the selected agent's saved workspace, including its backend and API routes.</p>
+                            <div>
+                                <button type="button" id="agent-preview-start" onclick="startAgentPreview()">Start / restart preview</button>
+                                <button type="button" onclick="stopAgentPreview()">Stop preview</button>
+                                <a id="agent-preview-open" href="#" target="_blank" rel="noopener" hidden>Open preview in a new tab</a>
+                            </div>
+                            <p id="agent-preview-status" role="status" aria-live="polite"></p>
+                            <iframe
+                                id="agent-preview-frame"
+                                title="Agent project preview"
+                                referrerpolicy="no-referrer"
+                                src="about:blank"></iframe>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="tab-panel" id="panel-agent-files">
+                    <div class="window-body">
+                        <button type="button" onclick="createAgentCheckpoint()">Save checkpoint</button>
+                        <div class="agent-file-tree" id="agent-files"></div>
+                    </div>
+                </div>
+            </div>
+
+        </div>
+    </main>
+
+    <script>
+        let current_chat_id = null;
+        let current_agent_id = null;
+        const agent_conversations = new Map();
+        const agent_tasks = new Map();
+        const agent_files = new Map();
+        const agent_previews = new Map();
+        const agent_preview_starting = new Set();
+        const agent_preview_refresh_timers = new Map();
+        const agent_running = new Map();
+        const agent_streaming = new Set();
+        const agent_state_pollers = new Map();
+        const agent_selected_files = new Map();
+        const agent_tool_activity = new Map();
+
+        function setAgentRunning(agent_id, running)
+        {
+            agent_running.set(agent_id, running);
+            if (current_agent_id === agent_id) {
+                document.getElementById("agent-plan-button").hidden = running;
+                document.getElementById("agent-send-button").hidden = running;
+                document.getElementById("agent-stop-button").hidden = !running;
+                document.getElementById("agent-resume-button").disabled = running;
+                document.getElementById("agent-preview-start").disabled = running;
+                document.querySelectorAll("#agent-todos .agent-task-run").forEach(button => {
+                    button.disabled = running;
+                });
+            }
+        }
+
+        function updateAgentContext(event)
+        {
+            const panel = document.getElementById("agent-context");
+            const progress = document.getElementById("agent-context-progress");
+            const label = document.getElementById("agent-context-label");
+            const note = document.getElementById("agent-context-note");
+            const budget = Math.max(1, Number(event.budget_tokens) || 32000);
+            const estimate = Math.max(0, Number(event.estimated_tokens) || 0);
+            panel.hidden = false;
+            progress.max = budget;
+            progress.value = Math.min(estimate, budget);
+            label.textContent =
+                `~${estimate.toLocaleString()} / ${budget.toLocaleString()} estimated tokens`;
+            note.textContent = event.trimmed
+                ? "Older context was shortened to fit; the agent can reread files as needed."
+                : event.stage === "planning"
+                    ? "Planning context includes your request, recent conversation, and workspace inventory."
+                    : "Execution context includes the task, recent history, prior task results, and recent tool output.";
+        }
+
+        function resetAgentContext()
+        {
+            document.getElementById("agent-context").hidden = true;
+            document.getElementById("agent-context-progress").value = 0;
+            document.getElementById("agent-context-label").textContent =
+                "Waiting for context estimate";
+            document.getElementById("agent-context-note").textContent = "";
+        }
+
+        function renderAgentToolActivity(agent_id)
+        {
+            const activities = agent_tool_activity.get(agent_id) || [];
+            const panel = document.getElementById("agent-tool-activity");
+            const list = document.getElementById("agent-tool-activity-list");
+            list.replaceChildren();
+            panel.hidden = activities.length === 0;
+            for (const activity of activities.slice(-12)) {
+                const item = document.createElement("li");
+                const name = activity.name.replaceAll("_", " ");
+                const target = activity.target ? ` · ${activity.target}` : "";
+                const state = activity.status === "running"
+                    ? "running"
+                    : activity.status === "completed"
+                        ? "done"
+                        : activity.status === "error"
+                            ? "tool error; agent can retry"
+                            : "failed";
+                item.textContent = `${name}${target} — ${state}`;
+                item.classList.add(`tool-${activity.status}`);
+                list.append(item);
+            }
+        }
+
+        function updateAgentToolActivity(agent_id, event)
+        {
+            const activities = agent_tool_activity.get(agent_id) || [];
+            const index = activities.findIndex(
+                activity => activity.activity_id === event.activity_id
+            );
+            if (index >= 0) activities[index] = {...activities[index], ...event};
+            else activities.push(event);
+            agent_tool_activity.set(agent_id, activities.slice(-20));
+            if (current_agent_id === agent_id) renderAgentToolActivity(agent_id);
+        }
+
+        function clearAgentToolActivity(agent_id)
+        {
+            agent_tool_activity.set(agent_id, []);
+            if (current_agent_id === agent_id) renderAgentToolActivity(agent_id);
+        }
+
+        function showAgentHeartbeat(agent_id)
+        {
+            if (current_agent_id !== agent_id) return;
+            const status = document.getElementById("agent-run-status");
+            if (!status.textContent.includes("still working")) {
+                status.textContent = status.textContent
+                    ? `${status.textContent} · still working`
+                    : "Agent is still working";
+            }
+        }
+
+        function stopAgentStatePolling(agent_id)
+        {
+            const timer = agent_state_pollers.get(agent_id);
+            if (timer) clearInterval(timer);
+            agent_state_pollers.delete(agent_id);
+        }
+
+        function startAgentStatePolling(agent_id)
+        {
+            if (agent_state_pollers.has(agent_id) || agent_streaming.has(agent_id)) {
+                return;
+            }
+            const timer = setInterval(async () => {
+                if (agent_streaming.has(agent_id)) return;
+                try {
+                    const response = await fetch(
+                        `/api/agents/${encodeURIComponent(agent_id)}/state`
+                    );
+                    if (!response.ok) {
+                        throw new Error(await getErrorMessage(response, "Could not refresh agent state"));
+                    }
+                    const state = await response.json();
+                    if (agent_streaming.has(agent_id)) return;
+                    if (
+                        !Array.isArray(state.messages) ||
+                        !Array.isArray(state.todos) ||
+                        !Array.isArray(state.files) ||
+                        !Array.isArray(state.selected_files)
+                    ) {
+                        throw new Error("Agent state response is incomplete");
+                    }
+                    agent_conversations.set(agent_id, state.messages);
+                    agent_tasks.set(agent_id, state.todos);
+                    agent_files.set(agent_id, state.files);
+                    agent_previews.set(agent_id, state.preview || null);
+                    agent_selected_files.set(agent_id, state.selected_files);
+                    setAgentRunning(agent_id, Boolean(state.running));
+                    if (current_agent_id === agent_id) {
+                        render_agent_messages(state.messages);
+                        render_agent_todos(state.todos);
+                        render_agent_files(state.files, state.selected_files);
+                        setAgentPreview(state.preview);
+                        if (state.preview) {
+                            switch_tab("agent-browser", "agentWindow");
+                        }
+                    }
+                    if (!state.running) stopAgentStatePolling(agent_id);
+                } catch (error) {
+                    if (current_agent_id === agent_id) {
+                        document.getElementById("agent-run-status").textContent =
+                            error.message || "Could not refresh agent state";
+                    }
+                }
+            }, 2000);
+            agent_state_pollers.set(agent_id, timer);
+        }
+
+        async function readAgentEventStream(response, handleEvent)
+        {
+            if (!response.headers.get("content-type")?.includes("text/event-stream")) {
+                throw new Error("Agent did not start a live response stream");
+            }
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = "";
+
+            const dispatchFrame = async frame => {
+                for (const line of frame.split(/\r?\n/)) {
+                    if (line.startsWith("data: ")) {
+                        await handleEvent(JSON.parse(line.slice(6)));
+                    }
+                }
+            };
+
+            while (true) {
+                const {done, value} = await reader.read();
+                buffer += decoder.decode(value || new Uint8Array(), {stream: !done});
+                let boundary;
+                while ((boundary = buffer.indexOf("\n\n")) >= 0) {
+                    const frame = buffer.slice(0, boundary);
+                    buffer = buffer.slice(boundary + 2);
+                    await dispatchFrame(frame);
+                }
+                if (done) {
+                    if (buffer.trim()) await dispatchFrame(buffer);
+                    return;
+                }
+            }
+        }
+
+        async function planAgent()
+        {
+            const prompt = document.getElementById("agent-user");
+            const text = prompt.value.trim();
+            if (!current_agent_id || !text || agent_running.get(current_agent_id)) return;
+
+            const agent_id = current_agent_id;
+            const effort = document.getElementById("agent-effort").value;
+            const messages = agent_conversations.get(agent_id) || [];
+            agent_streaming.add(agent_id);
+            stopAgentStatePolling(agent_id);
+            resetAgentContext();
+            clearAgentToolActivity(agent_id);
+            messages.push({role: "user", content: text});
+            agent_conversations.set(agent_id, messages);
+            render_agent_messages(messages);
+            setAgentRunning(agent_id, true);
+            document.getElementById("agent-run-status").textContent = "Creating task plan...";
+            let finished = false;
+            let stopped = false;
+
+            try {
+                const response = await fetch(
+                    `/api/agents/${encodeURIComponent(agent_id)}/plan`,
+                    {
+                        method: "POST",
+                        headers: {"Content-Type": "application/json"},
+                        body: JSON.stringify({user_prompt: text, effort})
+                    }
+                );
+                if (!response.ok) {
+                    throw new Error(await getErrorMessage(response, "Could not create task plan"));
+                }
+                await readAgentEventStream(response, event => {
+                    if (event.type === "heartbeat") {
+                        showAgentHeartbeat(agent_id);
+                    } else if (event.type === "status") {
+                        if (current_agent_id === agent_id) {
+                            document.getElementById("agent-run-status").textContent = event.text;
+                        }
+                    } else if (event.type === "context_window") {
+                        if (current_agent_id === agent_id) updateAgentContext(event);
+                    } else if (event.type === "tool_activity") {
+                        updateAgentToolActivity(agent_id, event);
+                    } else if (event.type === "plan") {
+                        agent_tasks.set(agent_id, event.todos);
+                        if (current_agent_id === agent_id) render_agent_todos(event.todos);
+                    } else if (event.type === "workspace_checkpoint") {
+                        agent_files.set(agent_id, event.files);
+                        refreshAgentPreview(agent_id);
+                        if (current_agent_id === agent_id) {
+                            render_agent_files(
+                                event.files,
+                                agent_selected_files.get(agent_id) || []
+                            );
+                        }
+                    } else if (event.type === "stopped") {
+                        stopped = true;
+                        if (current_agent_id === agent_id) {
+                            document.getElementById("agent-run-status").textContent =
+                                event.message || "Planning stopped.";
+                        }
+                    } else if (event.type === "complete") {
+                        const result = event.result;
+                        if (
+                            !Array.isArray(result.messages) ||
+                            !Array.isArray(result.todos) ||
+                            !Array.isArray(result.files) ||
+                            !Array.isArray(result.selected_files)
+                        ) {
+                            throw new Error("Planner response is incomplete");
+                        }
+                        finished = true;
+                        agent_conversations.set(agent_id, result.messages);
+                        agent_tasks.set(agent_id, result.todos);
+                        agent_files.set(agent_id, result.files);
+                        agent_selected_files.set(agent_id, result.selected_files);
+                        if (current_agent_id === agent_id) {
+                            render_agent_messages(result.messages);
+                            render_agent_todos(result.todos);
+                            render_agent_files(result.files, result.selected_files);
+                            document.getElementById("agent-run-status").textContent =
+                                "Plan ready. Run tasks individually or use Send to execute the full plan.";
+                            prompt.value = "";
+                        }
+                    } else if (event.type === "error") {
+                        throw new Error(event.message || "Could not create task plan");
+                    }
+                });
+                if (!finished && !stopped) {
+                    throw new Error("Planner stream ended before completion");
+                }
+            } catch (error) {
+                if (current_agent_id === agent_id) {
+                    prompt.value = text;
+                    document.getElementById("agent-run-status").textContent =
+                        error.message || "Could not create task plan";
+                }
+            } finally {
+                agent_streaming.delete(agent_id);
+                setAgentRunning(agent_id, false);
+                stopAgentStatePolling(agent_id);
+            }
+        }
+
+        async function newChat()
+        {
+            await createConversation("New Chat");
+        }
+
+        async function newAgent()
+        {
+            const agent_id = crypto.randomUUID();
+            const response = await fetch(
+                "/api/create_agent/" + encodeURIComponent(agent_id),
+                {
+                    method: "POST"
+                }
+            );
+            if (!response.ok) {
+                throw new Error("Could not create agent");
+            }
+            const agent = await response.json();
+            if (!agent.agent_id || !agent.agent_name) {
+                throw new Error("Agent response is missing its ID or name");
+            }
+
+            agent_conversations.set(agent.agent_id, []);
+            const new_element = document.createElement("a");
+            new_element.textContent = agent.agent_name;
+            new_element.dataset.agentId = agent.agent_id;
+            new_element.onclick = function() {
+                openAgent(agent.agent_id, agent.agent_name, new_element).catch(showAgentError);
+            };
+            document.querySelector(".previous-agents").append(new_element);
+            await openAgent(agent.agent_id, agent.agent_name, new_element);
+        }
+
+        async function openAgent(agent_id, agent_name = "Agent", clicked_element = null, updateUrl = true)
+        {
+            current_agent_id = agent_id;
+            resetAgentContext();
+            renderAgentToolActivity(agent_id);
+            current_chat_id = null;
+            document.getElementById("chromeWindow").style.display = "none";
+            document.getElementById("agentWindow").style.display = "flex";
+            document.getElementById("agentTitle").textContent = agent_name;
+            document.getElementById("agent-user").value = "";
+            document.getElementById("agent-run-status").textContent = "Loading agent workspace...";
+            setAgentRunning(agent_id, agent_running.get(agent_id) === true);
+            if (agent_files.has(agent_id)) {
+                render_agent_files(
+                    agent_files.get(agent_id),
+                    agent_selected_files.get(agent_id) || []
+                );
+            } else {
+                document.getElementById("agent-files").textContent =
+                    "Loading agent files...";
+            }
+            if (updateUrl) {
+                window.history.pushState({}, "", "/agent/" + encodeURIComponent(agent_id));
+            }
+            document.querySelectorAll(".history-list a").forEach(link => {
+                link.classList.toggle("active", link === clicked_element);
+            });
+            switch_tab("agent-chat", "agentWindow");
+
+            const response = await fetch(
+                "/api/agents/" + encodeURIComponent(agent_id) + "/state"
+            );
+            if (!response.ok) {
+                throw new Error(await getErrorMessage(response, "Could not load agent workspace"));
+            }
+            if (agent_streaming.has(agent_id)) {
+                setAgentRunning(agent_id, true);
+                return;
+            }
+            const state = await response.json();
+            if (
+                !Array.isArray(state.messages) ||
+                !Array.isArray(state.todos) ||
+                !Array.isArray(state.files) ||
+                !Array.isArray(state.selected_files)
+            ) {
+                throw new Error("Agent state response is incomplete");
+            }
+            if (current_agent_id !== agent_id) {
+                return;
+            }
+            document.getElementById("agentTitle").textContent =
+                state.agent_name || agent_name;
+            agent_conversations.set(agent_id, state.messages);
+            agent_tasks.set(agent_id, state.todos);
+            agent_files.set(agent_id, state.files);
+            agent_previews.set(agent_id, state.preview || null);
+            agent_selected_files.set(agent_id, state.selected_files);
+            setAgentRunning(agent_id, Boolean(state.running));
+            if (state.running) startAgentStatePolling(agent_id);
+            else stopAgentStatePolling(agent_id);
+            render_agent_messages(state.messages);
+            render_agent_todos(state.todos);
+            render_agent_files(state.files, state.selected_files);
+            document.getElementById("agent-run-status").textContent =
+                state.running
+                    ? "Agent is running..."
+                    : state.workspace_snapshot
+                        ? "Workspace checkpoint restored."
+                        : "";
+            document.getElementById("agent-preview-status").textContent =
+                state.preview ? `Preview running on port ${state.preview.port}` : "";
+            setAgentPreview(state.preview);
+            if (state.preview) {
+                switch_tab("agent-browser", "agentWindow");
+            }
+        }
+
+        async function createConversation(label)
+        {
+            const chat_tab = document.querySelector(".previous-chats");
+            const chat_id = crypto.randomUUID();
+            const chat_create_backend = await fetch("/api/create_chat",
+            {
+                "method" : "post",
+                "headers" : {
+                    "Content-Type" : "application/json"
+                },
+                body : JSON.stringify({id : chat_id})
+            });
+            if (!chat_create_backend.ok) {
+                throw new Error("Could not create conversation");
+            }
+            const aaa = await chat_create_backend.json();
+            console.log(aaa.Status);
+
+            const new_element = document.createElement("a");
+            new_element.textContent = label;
+            new_element.dataset.chatId = chat_id;
+            new_element.onclick = function() {
+                open_chat(chat_id, new_element);
+            };
+            chat_tab.append(new_element);
+            open_chat(chat_id, new_element);
+        }
+
+        async function sendAgent()
+        {
+            const prompt = document.getElementById("agent-user");
+            const text = prompt.value.trim();
+            if (!current_agent_id || !text || agent_running.get(current_agent_id)) {
+                return;
+            }
+
+            const agent_id = current_agent_id;
+            const effort = document.getElementById("agent-effort").value;
+            const messages = agent_conversations.get(agent_id) || [];
+            let stopped_message = "";
+            agent_streaming.add(agent_id);
+            stopAgentStatePolling(agent_id);
+            resetAgentContext();
+            clearAgentToolActivity(agent_id);
+            messages.push({role: "user", content: text});
+            agent_conversations.set(agent_id, messages);
+            render_agent_messages(messages);
+            document.getElementById("agent-run-status").textContent =
+                "Inspecting workspace, planning, and executing tasks...";
+            setAgentRunning(agent_id, true);
+            let error_message = "";
+
+            try {
+                const response = await fetch("/agent/" + encodeURIComponent(agent_id), {
+                    method: "POST",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({user_prompt: text, effort})
+                });
+                if (!response.ok) {
+                    throw new Error(await getErrorMessage(response, "Agent request failed"));
+                }
+                let streaming_message = null;
+                let completed = false;
+
+                const handleEvent = event => {
+                    if (event.type === "heartbeat") {
+                        showAgentHeartbeat(agent_id);
+                    } else if (event.type === "status") {
+                        if (current_agent_id === agent_id) {
+                            document.getElementById("agent-run-status").textContent = event.text;
+                        }
+                    } else if (event.type === "context_window") {
+                        if (current_agent_id === agent_id) updateAgentContext(event);
+                    } else if (event.type === "plan") {
+                        agent_tasks.set(agent_id, event.todos);
+                        if (current_agent_id === agent_id) {
+                            render_agent_todos(event.todos);
+                        }
+                    } else if (event.type === "task_status") {
+                        const tasks = agent_tasks.get(agent_id) || [];
+                        const index = tasks.findIndex(task => task.id === event.task.id);
+                        if (index >= 0) tasks[index] = event.task;
+                        else tasks.push(event.task);
+                        agent_tasks.set(agent_id, tasks);
+                        if (current_agent_id === agent_id) render_agent_todos(tasks);
+                    } else if (event.type === "response_delta") {
+                        if (!streaming_message) {
+                            streaming_message = {role: "assistant", content: ""};
+                            messages.push(streaming_message);
+                        }
+                        streaming_message.content += event.text;
+                        if (current_agent_id === agent_id) render_agent_messages(messages);
+                    } else if (event.type === "assistant_message") {
+                        if (!streaming_message) {
+                            streaming_message = {role: "assistant", content: event.content};
+                            messages.push(streaming_message);
+                        } else {
+                            streaming_message.content = event.content;
+                        }
+                        streaming_message = null;
+                        agent_conversations.set(agent_id, messages);
+                        if (current_agent_id === agent_id) render_agent_messages(messages);
+                    } else if (event.type === "workspace_checkpoint") {
+                        agent_files.set(agent_id, event.files);
+                        refreshAgentPreview(agent_id);
+                        if (current_agent_id === agent_id) {
+                            render_agent_files(
+                                event.files,
+                                agent_selected_files.get(agent_id) || []
+                            );
+                            document.getElementById("agent-run-status").textContent =
+                                "Workspace checkpoint saved.";
+                        }
+                    } else if (event.type === "preview_started") {
+                        agent_previews.set(agent_id, event.preview);
+                        if (current_agent_id === agent_id) {
+                            setAgentPreview(event.preview);
+                            document.getElementById("agent-preview-status").textContent =
+                                `Preview running on port ${event.preview.port}.`;
+                            switch_tab("agent-browser", "agentWindow");
+                        }
+                    } else if (event.type === "preview_stopped") {
+                        agent_previews.set(agent_id, null);
+                        if (current_agent_id === agent_id) {
+                            setAgentPreview(null);
+                            document.getElementById("agent-preview-status").textContent =
+                                "Preview stopped.";
+                        }
+                    } else if (event.type === "stopped") {
+                        completed = true;
+                        stopped_message = event.message || "Agent stopped.";
+                        if (Array.isArray(event.messages)) {
+                            agent_conversations.set(agent_id, event.messages);
+                            if (current_agent_id === agent_id) {
+                                render_agent_messages(event.messages);
+                            }
+                        }
+                        if (Array.isArray(event.todos)) {
+                            agent_tasks.set(agent_id, event.todos);
+                            if (current_agent_id === agent_id) {
+                                render_agent_todos(event.todos);
+                            }
+                        }
+                        if (current_agent_id === agent_id) {
+                            document.getElementById("agent-run-status").textContent =
+                                stopped_message;
+                        }
+                    } else if (
+                        event.type === "preview_error" ||
+                        event.type === "preview_unavailable" ||
+                        event.type === "browser_error"
+                    ) {
+                        if (current_agent_id === agent_id) {
+                            document.getElementById("agent-preview-status").textContent =
+                                event.message;
+                        }
+                    } else if (event.type === "complete") {
+                        const result = event.result;
+                        if (
+                            !Array.isArray(result.messages) ||
+                            !Array.isArray(result.todos) ||
+                            !Array.isArray(result.files) ||
+                            !Array.isArray(result.selected_files)
+                        ) {
+                            throw new Error("Agent response is incomplete");
+                        }
+                        completed = true;
+                        agent_conversations.set(agent_id, result.messages);
+                        agent_tasks.set(agent_id, result.todos);
+                        agent_files.set(agent_id, result.files);
+                        agent_previews.set(agent_id, result.preview || null);
+                        agent_selected_files.set(agent_id, result.selected_files);
+                        if (current_agent_id === agent_id) {
+                            render_agent_messages(result.messages);
+                            render_agent_todos(result.todos);
+                            render_agent_files(result.files, result.selected_files);
+                            setAgentPreview(result.preview);
+                            if (result.preview) {
+                                switch_tab("agent-browser", "agentWindow");
+                            }
+                            prompt.value = "";
+                        }
+                    } else if (event.type === "error") {
+                        throw new Error(event.message || "Agent request failed");
+                    }
+                };
+
+                await readAgentEventStream(response, handleEvent);
+                if (!completed) {
+                    throw new Error("Agent response stream ended before completion");
+                }
+            } catch (error) {
+                if (current_agent_id === agent_id) {
+                    prompt.value = text;
+                    error_message = error.message || "Agent request failed";
+                }
+            } finally {
+                agent_streaming.delete(agent_id);
+                setAgentRunning(agent_id, false);
+                stopAgentStatePolling(agent_id);
+                if (current_agent_id === agent_id) {
+                    document.getElementById("agent-run-status").textContent =
+                        error_message || stopped_message;
+                }
+            }
+        }
+
+        function resumeAgentPlan()
+        {
+            const prompt = document.getElementById("agent-user");
+            if (prompt.value.trim()) {
+                document.getElementById("agent-run-status").textContent =
+                    "Clear the prompt before resuming the saved plan.";
+                return;
+            }
+            prompt.value = "Continue the saved plan";
+            sendAgent();
+        }
+
+        async function runAgentTask(task_id)
+        {
+            if (!current_agent_id || agent_running.get(current_agent_id)) return;
+            const agent_id = current_agent_id;
+            const effort = document.getElementById("agent-effort").value;
+            const messages = agent_conversations.get(agent_id) || [];
+            let streaming_message = null;
+            let finished = false;
+
+            agent_streaming.add(agent_id);
+            stopAgentStatePolling(agent_id);
+            resetAgentContext();
+            clearAgentToolActivity(agent_id);
+            setAgentRunning(agent_id, true);
+            document.getElementById("agent-run-status").textContent = "Starting selected task...";
+
+            const handleEvent = event => {
+                if (event.type === "heartbeat") {
+                    showAgentHeartbeat(agent_id);
+                } else if (event.type === "status") {
+                    if (current_agent_id === agent_id) {
+                        document.getElementById("agent-run-status").textContent = event.text;
+                    }
+                } else if (event.type === "context_window") {
+                    if (current_agent_id === agent_id) updateAgentContext(event);
+                } else if (event.type === "tool_activity") {
+                    updateAgentToolActivity(agent_id, event);
+                } else if (event.type === "task_status") {
+                    const tasks = agent_tasks.get(agent_id) || [];
+                    const index = tasks.findIndex(task => task.id === event.task.id);
+                    if (index >= 0) tasks[index] = event.task;
+                    else tasks.push(event.task);
+                    agent_tasks.set(agent_id, tasks);
+                    if (current_agent_id === agent_id) render_agent_todos(tasks);
+                } else if (event.type === "response_delta") {
+                    if (!streaming_message) {
+                        streaming_message = {role: "assistant", content: ""};
+                        messages.push(streaming_message);
+                    }
+                    streaming_message.content += event.text;
+                    if (current_agent_id === agent_id) render_agent_messages(messages);
+                } else if (event.type === "assistant_message") {
+                    if (!streaming_message) {
+                        streaming_message = {role: "assistant", content: event.content};
+                        messages.push(streaming_message);
+                    } else {
+                        streaming_message.content = event.content;
+                    }
+                    streaming_message = null;
+                    agent_conversations.set(agent_id, messages);
+                    if (current_agent_id === agent_id) render_agent_messages(messages);
+                } else if (event.type === "workspace_checkpoint") {
+                    agent_files.set(agent_id, event.files);
+                    if (current_agent_id === agent_id) {
+                        render_agent_files(
+                            event.files,
+                            agent_selected_files.get(agent_id) || []
+                        );
+                    }
+                } else if (event.type === "preview_started") {
+                    agent_previews.set(agent_id, event.preview);
+                    if (current_agent_id === agent_id) {
+                        setAgentPreview(event.preview);
+                        document.getElementById("agent-preview-status").textContent =
+                            `Preview running on port ${event.preview.port}.`;
+                    }
+                } else if (
+                    event.type === "preview_error" ||
+                    event.type === "preview_unavailable"
+                ) {
+                    if (current_agent_id === agent_id) {
+                        document.getElementById("agent-preview-status").textContent =
+                            event.message;
+                    }
+                } else if (event.type === "stopped") {
+                    finished = true;
+                    if (Array.isArray(event.messages)) {
+                        agent_conversations.set(agent_id, event.messages);
+                        if (current_agent_id === agent_id) {
+                            render_agent_messages(event.messages);
+                        }
+                    }
+                    if (Array.isArray(event.todos)) {
+                        agent_tasks.set(agent_id, event.todos);
+                        if (current_agent_id === agent_id) render_agent_todos(event.todos);
+                    }
+                    if (current_agent_id === agent_id) {
+                        document.getElementById("agent-run-status").textContent =
+                            event.message || "Task stopped.";
+                    }
+                } else if (event.type === "complete") {
+                    const result = event.result;
+                    if (
+                        !Array.isArray(result.messages) ||
+                        !Array.isArray(result.todos) ||
+                        !Array.isArray(result.files) ||
+                        !Array.isArray(result.selected_files)
+                    ) {
+                        throw new Error("Task response is incomplete");
+                    }
+                    finished = true;
+                    agent_conversations.set(agent_id, result.messages);
+                    agent_tasks.set(agent_id, result.todos);
+                    agent_files.set(agent_id, result.files);
+                    agent_previews.set(agent_id, result.preview || null);
+                    agent_selected_files.set(agent_id, result.selected_files);
+                    if (current_agent_id === agent_id) {
+                        render_agent_messages(result.messages);
+                        render_agent_todos(result.todos);
+                        render_agent_files(result.files, result.selected_files);
+                        setAgentPreview(result.preview);
+                        document.getElementById("agent-run-status").textContent =
+                            "Selected task completed.";
+                    }
+                } else if (event.type === "error") {
+                    throw new Error(event.message || "Task execution failed");
+                }
+            };
+
+            try {
+                const response = await fetch(
+                    `/api/agents/${encodeURIComponent(agent_id)}/tasks/${encodeURIComponent(task_id)}/run`,
+                    {
+                        method: "POST",
+                        headers: {"Content-Type": "application/json"},
+                        body: JSON.stringify({effort})
+                    }
+                );
+                if (!response.ok) {
+                    throw new Error(await getErrorMessage(response, "Could not run task"));
+                }
+                await readAgentEventStream(response, handleEvent);
+                if (!finished) throw new Error("Task stream ended before completion");
+            } catch (error) {
+                if (current_agent_id === agent_id) {
+                    document.getElementById("agent-run-status").textContent =
+                        error.message || "Task execution failed";
+                }
+            } finally {
+                agent_streaming.delete(agent_id);
+                setAgentRunning(agent_id, false);
+                stopAgentStatePolling(agent_id);
+            }
+        }
+
+        async function stopAgent()
+        {
+            if (!current_agent_id || !agent_running.get(current_agent_id)) {
+                return;
+            }
+            const agent_id = current_agent_id;
+            const status = document.getElementById("agent-run-status");
+            const stop_button = document.getElementById("agent-stop-button");
+            stop_button.disabled = true;
+            status.textContent = "Stopping agent...";
+            try {
+                const response = await fetch(
+                    `/api/agents/${encodeURIComponent(agent_id)}/stop`,
+                    {method: "POST"}
+                );
+                if (!response.ok) {
+                    throw new Error(await getErrorMessage(response, "Could not stop agent"));
+                }
+                const result = await response.json();
+                if (
+                    !result.stopping &&
+                    !agent_streaming.has(agent_id) &&
+                    current_agent_id === agent_id
+                ) {
+                    setAgentRunning(agent_id, false);
+                    status.textContent = "Agent is not running.";
+                }
+            } catch (error) {
+                if (current_agent_id === agent_id) {
+                    status.textContent = error.message || "Could not stop agent";
+                }
+            } finally {
+                stop_button.disabled = false;
+            }
+        }
+
+        function render_agent_messages(messages)
+        {
+            const container = document.querySelector(".agent-messages");
+            container.replaceChildren();
+            for (const message of messages) {
+                const element = document.createElement("p");
+                element.classList.add("chat-message", `${message.role}-message`);
+                element.textContent = message.content;
+                container.append(element);
+            }
+        }
+
+        function render_agent_todos(todos)
+        {
+            const container = document.getElementById("agent-todos");
+            container.replaceChildren();
+            const resumeButton = document.getElementById("agent-resume-button");
+            resumeButton.hidden = !todos.some(task =>
+                ["pending", "blocked", "cancelled", "active"].includes(task.status)
+            );
+            resumeButton.disabled = agent_running.get(current_agent_id) === true;
+            if (!todos.length) {
+                return;
+            }
+
+            const heading = document.createElement("h3");
+            heading.textContent = "Plan";
+            container.append(heading);
+            const list = document.createElement("ul");
+            for (const task of todos) {
+                const item = document.createElement("li");
+                item.classList.add(`todo-${task.status}`);
+                const title = document.createElement("span");
+                title.textContent = `${task.title} — ${task.status}`;
+                item.append(title);
+                if (["pending", "blocked", "cancelled"].includes(task.status)) {
+                    const runButton = document.createElement("button");
+                    runButton.type = "button";
+                    runButton.className = "agent-task-run";
+                    runButton.textContent = "Run task";
+                    runButton.disabled = agent_running.get(current_agent_id) === true;
+                    runButton.onclick = () => runAgentTask(task.id);
+                    item.append(runButton);
+                }
+                list.append(item);
+            }
+            container.append(list);
+        }
+
+        function render_agent_files(files, selected_files = [])
+        {
+            const container = document.getElementById("agent-files");
+            container.replaceChildren();
+            if (!files.length) {
+                container.textContent = "Workspace is empty.";
+                return;
+            }
+
+            const list = document.createElement("ul");
+            const selected = new Set(selected_files);
+            for (const path of files) {
+                const item = document.createElement("li");
+                const depth = path.split("/").filter(Boolean).length - 1;
+                item.style.marginLeft = `${Math.max(0, depth) * 16}px`;
+                if (path.endsWith("/")) {
+                    item.classList.add("agent-folder");
+                    item.textContent = path;
+                } else {
+                    const label = document.createElement("label");
+                    const checkbox = document.createElement("input");
+                    checkbox.type = "checkbox";
+                    checkbox.value = path;
+                    checkbox.checked = selected.has(path);
+                    checkbox.onchange = saveAgentFileSelection;
+                    label.append(checkbox, document.createTextNode(` ${path}`));
+                    item.append(label);
+                }
+                list.append(item);
+            }
+            container.append(list);
+        }
+
+        async function saveAgentFileSelection()
+        {
+            if (!current_agent_id) return;
+            const agent_id = current_agent_id;
+            const selected_files = Array.from(
+                document.querySelectorAll("#agent-files input[type='checkbox']:checked")
+            ).map(input => input.value);
+            const status = document.getElementById("agent-run-status");
+            status.textContent = "Saving selected files...";
+            try {
+                const response = await fetch(
+                    `/api/agents/${encodeURIComponent(agent_id)}/files/selection`,
+                    {
+                        method: "POST",
+                        headers: {"Content-Type": "application/json"},
+                        body: JSON.stringify({selected_files})
+                    }
+                );
+                if (!response.ok) {
+                    throw new Error(await getErrorMessage(response, "Could not save file selection"));
+                }
+                agent_selected_files.set(agent_id, selected_files);
+                if (current_agent_id === agent_id) status.textContent = "";
+            } catch (error) {
+                if (current_agent_id === agent_id) {
+                    status.textContent = error.message || "Could not save file selection";
+                }
+            }
+        }
+
+        async function createAgentCheckpoint()
+        {
+            if (!current_agent_id) return;
+            const agent_id = current_agent_id;
+            const status = document.getElementById("agent-run-status");
+            status.textContent = "Saving workspace checkpoint...";
+            try {
+                const response = await fetch(
+                    `/api/agents/${encodeURIComponent(agent_id)}/checkpoint`,
+                    {method: "POST"}
+                );
+                if (!response.ok) {
+                    throw new Error(await getErrorMessage(response, "Could not save checkpoint"));
+                }
+                const result = await response.json();
+                if (current_agent_id === agent_id) {
+                    render_agent_files(
+                        result.files,
+                        agent_selected_files.get(agent_id) || []
+                    );
+                    status.textContent = "Workspace checkpoint saved.";
+                }
+            } catch (error) {
+                if (current_agent_id === agent_id) {
+                    status.textContent = error.message || "Could not save checkpoint";
+                }
+            }
+        }
+
+        async function openAgentBrowser()
+        {
+            switch_tab("agent-browser", "agentWindow");
+            if (!current_agent_id) return;
+            const agent_id = current_agent_id;
+            const status = document.getElementById("agent-preview-status");
+            const preview = agent_previews.get(agent_id);
+            if (preview) {
+                setAgentPreview(preview);
+                status.textContent = `Preview running on port ${preview.port}.`;
+                return;
+            }
+            if (agent_running.get(agent_id)) {
+                status.textContent = "Preview can start after the agent finishes.";
+                return;
+            }
+            setAgentPreview(null);
+            status.textContent = "Select Start / retry preview to run this agent's workspace.";
+        }
+
+        async function startAgentPreview()
+        {
+            switch_tab("agent-browser", "agentWindow");
+            if (!current_agent_id) return;
+            const agent_id = current_agent_id;
+            const status = document.getElementById("agent-preview-status");
+            if (agent_running.get(agent_id)) {
+                status.textContent = "Wait for the agent to finish before starting its preview.";
+                return;
+            }
+            if (agent_preview_starting.has(agent_id)) return;
+            agent_preview_starting.add(agent_id);
+            document.getElementById("agent-preview-start").disabled = true;
+            status.textContent = agent_previews.get(agent_id)
+                ? "Restarting preview from the latest saved files..."
+                : "Starting detected project preview...";
+            try {
+                if (agent_previews.get(agent_id)) {
+                    const stopResponse = await fetch(
+                        `/api/agents/${encodeURIComponent(agent_id)}/preview`,
+                        {method: "DELETE"}
+                    );
+                    if (!stopResponse.ok) {
+                        throw new Error(await getErrorMessage(stopResponse, "Could not restart preview"));
+                    }
+                    agent_previews.set(agent_id, null);
+                    setAgentPreview(null);
+                }
+                const response = await fetch(
+                    `/api/agents/${encodeURIComponent(agent_id)}/preview/auto`,
+                    {method: "POST"}
+                );
+                if (!response.ok) {
+                    throw new Error(await getErrorMessage(response, "Could not start detected preview"));
+                }
+                const preview = await response.json();
+                agent_previews.set(agent_id, preview);
+                if (current_agent_id === agent_id) {
+                    setAgentPreview(preview);
+                    status.textContent = `Preview running on port ${preview.port}.`;
+                }
+            } catch (error) {
+                if (current_agent_id === agent_id) {
+                    status.textContent = error.message || "Could not start preview";
+                }
+            } finally {
+                agent_preview_starting.delete(agent_id);
+                if (current_agent_id === agent_id) {
+                    document.getElementById("agent-preview-start").disabled =
+                        Boolean(agent_running.get(agent_id));
+                }
+            }
+        }
+
+        async function stopAgentPreview()
+        {
+            if (!current_agent_id) return;
+            const agent_id = current_agent_id;
+            const status = document.getElementById("agent-preview-status");
+            status.textContent = "Stopping preview...";
+            try {
+                const response = await fetch(
+                    `/api/agents/${encodeURIComponent(agent_id)}/preview`,
+                    {method: "DELETE"}
+                );
+                if (!response.ok) {
+                    throw new Error(await getErrorMessage(response, "Could not stop preview"));
+                }
+                agent_previews.set(agent_id, null);
+                if (current_agent_id === agent_id) {
+                    setAgentPreview(null);
+                    status.textContent = "Preview stopped.";
+                }
+            } catch (error) {
+                if (current_agent_id === agent_id) {
+                    status.textContent = error.message || "Could not stop preview";
+                }
+            }
+        }
+
+        function setAgentPreview(preview)
+        {
+            const frame = document.getElementById("agent-preview-frame");
+            const openLink = document.getElementById("agent-preview-open");
+            if (!preview || typeof preview.url !== "string") {
+                frame.src = "about:blank";
+                openLink.hidden = true;
+                openLink.removeAttribute("href");
+                return;
+            }
+            const previewUrl = new URL(preview.url, window.location.origin).href;
+            if (frame.src !== previewUrl) {
+                frame.src = previewUrl;
+            }
+            openLink.href = previewUrl;
+            openLink.hidden = false;
+        }
+
+        function refreshAgentPreview(agent_id)
+        {
+            if (current_agent_id !== agent_id) return;
+            const preview = agent_previews.get(agent_id);
+            if (!preview || typeof preview.url !== "string") return;
+            clearTimeout(agent_preview_refresh_timers.get(agent_id));
+            const timer = setTimeout(() => {
+                if (
+                    current_agent_id !== agent_id ||
+                    agent_previews.get(agent_id) !== preview
+                ) {
+                    agent_preview_refresh_timers.delete(agent_id);
+                    return;
+                }
+                const cacheKey = preview.url.includes("?") ? "&" : "?";
+                document.getElementById("agent-preview-frame").src =
+                    `${preview.url}${cacheKey}_taut_refresh=${Date.now()}`;
+                agent_preview_refresh_timers.delete(agent_id);
+            }, 500);
+            agent_preview_refresh_timers.set(agent_id, timer);
+        }
+
+        async function getErrorMessage(response, fallback)
+        {
+            const responseText = await response.text();
+            if (!responseText.trim()) return fallback;
+            try {
+                const body = JSON.parse(responseText);
+                if (typeof body.detail === "string" && body.detail.trim()) {
+                    return body.detail;
+                }
+                if (typeof body.message === "string" && body.message.trim()) {
+                    return body.message;
+                }
+            } catch {
+                return responseText.trim();
+            }
+            return fallback;
+        }
+
+        function showAgentError(error)
+        {
+            document.getElementById("agent-run-status").textContent =
+                error.message || "Agent request failed";
+        }
+
+        function closeAgent(event, updateUrl = true)
+        {
+            if (event) event.stopPropagation();
+            document.getElementById("agentWindow").style.display = "none";
+            current_agent_id = null;
+            if (updateUrl) {
+                window.history.pushState({}, "", "/");
+            }
+        }
+
+        async function send()
+        {
+            const user = document.getElementById("user");
+            const user_prompts = user.value;
+            const effort = document.getElementById("effort").value;
+            if (!current_chat_id || !user_prompts.trim()) {
+                return;
+            }
+            const active_link = document.querySelector(".previous-chats a.active");
+            const name_response = await fetch(
+                "/api/create_chat_name/" + encodeURIComponent(current_chat_id),
+                {
+                    method: "POST",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({user_prompt: user_prompts})
+                }
+            );
+            if (!name_response.ok) {
+                throw new Error("Could not create a chat name");
+            }
+            const name_data = await name_response.json();
+            if (active_link) {
+                active_link.textContent = name_data.chat_name;
+            }
+            document.getElementById("tabTitle").textContent = name_data.chat_name;
+
+            const data = await fetch("/chat",
+            {
+                "method" : "post",
+                headers: {
+                    "Content-Type": "application/json" 
+                },
+                body: JSON.stringify({
+                    chat_id: current_chat_id,
+                    user_prompt: user_prompts,
+                    effort: effort
+                })
+            });
+            if (!data.ok) {
+                throw new Error("Could not save this chat message");
+            }
+            const result = await data.json();
+            user.value = "";
+            await open_chat(current_chat_id, active_link, false);
+        }
+
+        async function load_chats()
+        {
+            const chat_tab = document.querySelector(".previous-chats");
+            const data = await fetch(
+                "/api/load_chats",
+                {
+                    "method":"get"
+                }
+            );
+           
+            const result = await data.json();
+            const chat_data = result.chat_data;
+            for(let i = 0; i < chat_data.length; i++)
+            {
+                const new_element = document.createElement("a");
+                new_element.textContent = chat_data[i].chat_name;
+                new_element.dataset.chatId = chat_data[i].chat_id;
+                new_element.onclick = function(){
+                    open_chat(chat_data[i].chat_id, new_element);
+                }
+                chat_tab.append(new_element);
+            }
+        }
+
+        async function load_agents()
+        {
+            const response = await fetch("/api/load_agents");
+            if (!response.ok) {
+                throw new Error("Could not load agents");
+            }
+            const result = await response.json();
+            const chat_tab = document.querySelector(".previous-agents");
+            for (const agent of result.agent_data || []) {
+                const new_element = document.createElement("a");
+                new_element.textContent = agent.agent_name;
+                new_element.dataset.agentId = agent.agent_id;
+                new_element.onclick = function() {
+                    openAgent(agent.agent_id, agent.agent_name, new_element).catch(showAgentError);
+                };
+                chat_tab.append(new_element);
+            }
+        }
+
+        async function open_chat(chat_id, clicked_element, updateUrl = true)
+        {
+            current_chat_id = chat_id;
+            document.getElementById("agentWindow").style.display = "none";
+
+            if (updateUrl) {
+                window.history.pushState({}, "", "/chat/" + encodeURIComponent(chat_id));
+            }
+
+            document.getElementById("chromeWindow").style.display = "flex";
+            switch_tab("chat");
+            document.getElementById("tabTitle").textContent =
+                clicked_element ? clicked_element.textContent : "Chat";
+
+            const all_links = document.querySelectorAll(".history-list a");
+            for(let i = 0; i < all_links.length; i++)
+            {
+                all_links[i].classList.remove("active");
+            }
+            if (clicked_element) {
+                clicked_element.classList.add("active");
+            }
+
+            const res = await fetch(
+                "/api/get_chat/" + encodeURIComponent(chat_id),
+                {
+                    "method": "get"
+                }
+            );
+            if (!res.ok) {
+                throw new Error("Could not load this chat");
+            }
+            const data = await res.json();
+            render_chat_messages(data.messages);
+        }
+
+        function render_chat_messages(messages)
+        {
+            const chat_messages = document.querySelector(".chat-messages");
+            chat_messages.replaceChildren();
+
+            for (const message of messages) {
+                if (message.role !== "user" && message.role !== "assistant") {
+                    continue;
+                }
+                const content = document.createElement("p");
+                content.classList.add("chat-message", `${message.role}-message`);
+                content.textContent = message.content;
+                chat_messages.append(content);
+            }
+        }
+
+        function close_chat(event, updateUrl = true)
+        {
+            if (event) event.stopPropagation();
+            if (updateUrl) {
+                window.history.pushState({}, "", "/");
+            }
+            document.getElementById("chromeWindow").style.display = "none";
+            current_chat_id = null;
+
+            const all_links = document.querySelectorAll(".history-list a");
+            for(let i = 0; i < all_links.length; i++)
+            {
+                all_links[i].classList.remove("active");
+            }
+        }
+
+     
+
+        function switch_tab(tab_name, window_id = "chromeWindow")
+        {
+            const window_element = document.getElementById(window_id);
+            const tabs = window_element.querySelectorAll(".window-tab");
+            const panels = window_element.querySelectorAll(".tab-panel");
+
+            for(let i = 0; i < tabs.length; i++)
+            {
+                tabs[i].classList.remove("active");
+                panels[i].classList.remove("active");
+            }
+
+            document.getElementById("tab-" + tab_name).classList.add("active");
+            document.getElementById("panel-" + tab_name).classList.add("active");
+        }
+
+        async function load_user()
+        {
+            const response = await fetch("/api/me");
+            if (!response.ok) {
+                throw new Error("Could not load the signed-in user");
+            }
+            const data = await response.json();
+            document.querySelector(".get_name").textContent = data.user || data.email;
+        }
+
+        async function init()
+        {
+            await load_user();
+            await load_chats();
+            await load_agents();
+
+            const match = window.location.pathname.match(/^\/chat\/([^/]+)\/?$/);
+            if (match) {
+                const chat_id = decodeURIComponent(match[1]);
+                const chat_link = Array.from(
+                    document.querySelectorAll(".history-list a")
+                ).find(link => link.dataset.chatId === chat_id);
+                await open_chat(chat_id, chat_link || null, false);
+                return;
+            }
+            const agent_match = window.location.pathname.match(/^\/agent\/([^/]+)\/?$/);
+            if (agent_match) {
+                const agent_id = decodeURIComponent(agent_match[1]);
+                const agent_link = Array.from(
+                    document.querySelectorAll(".history-list a")
+                ).find(link => link.dataset.agentId === agent_id);
+                await openAgent(agent_id, agent_link ? agent_link.textContent : "Agent", agent_link, false);
+            }
+        }
+
+        window.addEventListener("popstate", function() {
+            const match = window.location.pathname.match(/^\/chat\/([^/]+)\/?$/);
+            if (match) {
+                const chat_id = decodeURIComponent(match[1]);
+                const chat_link = Array.from(
+                    document.querySelectorAll(".history-list a")
+                ).find(link => link.dataset.chatId === chat_id);
+                open_chat(chat_id, chat_link || null, false).catch(console.error);
+                return;
+            }
+            const agent_match = window.location.pathname.match(/^\/agent\/([^/]+)\/?$/);
+            if (agent_match) {
+                const agent_id = decodeURIComponent(agent_match[1]);
+                const agent_link = Array.from(
+                    document.querySelectorAll(".history-list a")
+                ).find(link => link.dataset.agentId === agent_id);
+                openAgent(agent_id, agent_link ? agent_link.textContent : "Agent", agent_link, false)
+                    .catch(showAgentError);
+            } else {
+                close_chat(null, false);
+                closeAgent(null, false);
+            }
+        });
+  
+        init().catch(console.error);
+
+    </script>
+</body>
+</html>
