@@ -714,6 +714,8 @@
                 let completed = false;
 
                 const handleEvent = event => {
+                    if (!event || typeof event !== "object") return;
+
                     if (event.type === "heartbeat") {
                         showAgentHeartbeat(agent_id);
                     } else if (event.type === "status") {
@@ -728,6 +730,7 @@
                             render_agent_todos(event.todos);
                         }
                     } else if (event.type === "task_status") {
+                        if (!event.task) return;
                         const tasks = agent_tasks.get(agent_id) || [];
                         const index = tasks.findIndex(task => task.id === event.task.id);
                         if (index >= 0) tasks[index] = event.task;
@@ -735,6 +738,7 @@
                         agent_tasks.set(agent_id, tasks);
                         if (current_agent_id === agent_id) render_agent_todos(tasks);
                     } else if (event.type === "response_delta") {
+                        if (!event.text) return;
                         if (!streaming_message) {
                             streaming_message = {role: "assistant", content: ""};
                             messages.push(streaming_message);
@@ -808,6 +812,7 @@
                     } else if (event.type === "complete") {
                         const result = event.result;
                         if (
+                            !result ||
                             !Array.isArray(result.messages) ||
                             !Array.isArray(result.todos) ||
                             !Array.isArray(result.files) ||

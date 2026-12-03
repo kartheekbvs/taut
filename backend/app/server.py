@@ -409,7 +409,10 @@ async def agent_events(agent_id: str, request: Request, from_event: int = 0):
         responses = agent_manager._load_responses(project)
         final_events = responses.get("events", [])
         for i in range(len(stored_events), len(final_events)):
-            yield f"data: {json.dumps(final_events[i], ensure_ascii=False)}\n\n"
+            stored = final_events[i]
+            payload = stored.get("payload", {})
+            live_event = {"type": stored.get("type", ""), **payload}
+            yield f"data: {json.dumps(live_event, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(
         stream_events(),
