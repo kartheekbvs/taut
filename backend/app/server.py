@@ -170,6 +170,11 @@ async def home(request: Request):
         return FileResponse(FRONTEND_DIR / "auth.html")
     return FileResponse(FRONTEND_DIR / "index.html")
 
+@app.get("/ping")
+async def ping():
+    return {"status": "ok"}
+
+
 @app.get("/api/token_count")
 def dashboard():
     token_count = sup.table("taut_projects").select("active_tokens").execute()

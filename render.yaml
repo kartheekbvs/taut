@@ -6,7 +6,7 @@ services:
     numInstances: 1
     buildCommand: pip install .
     startCommand: cd backend && uvicorn app.server:app --host 0.0.0.0 --port $PORT
-    healthCheckPath: /
+    healthCheckPath: /ping
     envVars:
       - key: SESSION_SECRET
         generateValue: true
