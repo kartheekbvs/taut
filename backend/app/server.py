@@ -46,6 +46,11 @@ class AgentTaskRunRequest(BaseModel):
 
 logger = logging.getLogger(__name__)
 
+# Background agent runs that persist beyond a single SSE / HTTP connection.
+# Keyed by agent_id so a tab close does not kill the running agent.
+_agent_background_tasks: dict[str, asyncio.Task] = {}
+_agent_event_queues: dict[str, asyncio.Queue] = {}
+
 def chat_messages_from_row(row):
     content = row.get("content")
     if not content:
@@ -324,14 +329,95 @@ async def send_agent_message(agent_id: str, req: AgentRequest, request: Request)
 
     agent_manager._get_project(agent_id, email)
 
-    return agent_event_stream(
-        lambda emit: agent_manager.run_prompt(
+    # If an agent run is already active, do not start a duplicate.
+    if agent_manager._is_agent_running(agent_id):
+        return {"status": "running", "agent_id": agent_id}
+
+    # Create an event queue so the /events endpoint can stream live updates.
+    event_queue: asyncio.Queue = asyncio.Queue()
+    _agent_event_queues[agent_id] = event_queue
+
+    async def on_event(event: dict):
+        try:
+            await event_queue.put(event)
+        except Exception:
+            pass
+
+    # Start the agent as a background task. It is NOT cancelled when the
+    # HTTP request / SSE connection ends, so closing the browser tab does
+    # not stop the agent. It keeps running until the task is complete.
+    task = asyncio.create_task(
+        agent_manager.run_prompt(
             agent_id,
             email,
             req.user_prompt,
             req.effort,
-            on_event=emit,
+            on_event=on_event,
         )
+    )
+    _agent_background_tasks[agent_id] = task
+
+    def _cleanup(_t: asyncio.Task):
+        _agent_background_tasks.pop(agent_id, None)
+        _agent_event_queues.pop(agent_id, None)
+
+    task.add_done_callback(_cleanup)
+
+    return {"status": "started", "agent_id": agent_id}
+
+
+@app.get("/api/agents/{agent_id}/events")
+async def agent_events(agent_id: str, request: Request, from_event: int = 0):
+    """Server-sent events for an agent run.
+
+    Replays stored events from `from_event`, then tails live events from the
+    background run queue. Closing the tab does not stop the agent; reopen the
+    tab and reconnect to this endpoint to resume receiving updates.
+    """
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    agent_manager._get_project(agent_id, email)
+
+    async def stream_events():
+        project = agent_manager._get_project(agent_id, email)
+        responses = agent_manager._load_responses(project)
+        stored_events = responses.get("events", [])
+
+        # Replay any stored events the client missed while disconnected.
+        # Stored events wrap fields under "payload"; unwrap them to match
+        # the live event format the frontend expects.
+        for i in range(from_event, len(stored_events)):
+            stored = stored_events[i]
+            payload = stored.get("payload", {})
+            live_event = {"type": stored.get("type", ""), **payload}
+            yield f"data: {json.dumps(live_event, ensure_ascii=False)}\n\n"
+
+        # Tail live events while the agent is still running.
+        queue = _agent_event_queues.get(agent_id)
+        if queue and agent_manager._is_agent_running(agent_id):
+            while agent_manager._is_agent_running(agent_id):
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=15)
+                    yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+                except asyncio.TimeoutError:
+                    yield f"data: {json.dumps({'type': 'heartbeat'})}\n\n"
+
+        # Final flush of events stored after tailing stopped.
+        project = agent_manager._get_project(agent_id, email)
+        responses = agent_manager._load_responses(project)
+        final_events = responses.get("events", [])
+        for i in range(len(stored_events), len(final_events)):
+            yield f"data: {json.dumps(final_events[i], ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        stream_events(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
     )
 
 

@@ -687,14 +687,29 @@
 
             try {
                 await nameAgentFromPrompt(agent_id, text);
-                const response = await fetch("/agent/" + encodeURIComponent(agent_id), {
+
+                // Start the agent in the background — returns immediately.
+                const startResponse = await fetch("/agent/" + encodeURIComponent(agent_id), {
                     method: "POST",
                     headers: {"Content-Type": "application/json"},
                     body: JSON.stringify({user_prompt: text, effort})
                 });
-                if (!response.ok) {
-                    throw new Error(await getErrorMessage(response, "Agent request failed"));
+                if (!startResponse.ok) {
+                    throw new Error(await getErrorMessage(startResponse, "Agent request failed"));
                 }
+                const startResult = await startResponse.json();
+                if (startResult.status !== "started" && startResult.status !== "running") {
+                    throw new Error("Agent could not be started");
+                }
+
+                // Connect to SSE events endpoint for live updates.
+                const eventsResponse = await fetch(
+                    "/api/agents/" + encodeURIComponent(agent_id) + "/events"
+                );
+                if (!eventsResponse.ok) {
+                    throw new Error(await getErrorMessage(eventsResponse, "Could not open agent event stream"));
+                }
+
                 let streaming_message = null;
                 let completed = false;
 
@@ -821,7 +836,7 @@
                     }
                 };
 
-                await readAgentEventStream(response, handleEvent);
+                await readAgentEventStream(eventsResponse, handleEvent);
                 if (!completed) {
                     throw new Error("Agent response stream ended before completion");
                 }
