@@ -383,14 +383,18 @@ async def agent_events(agent_id: str, request: Request, from_event: int = 0):
     async def stream_events():
         project = agent_manager._get_project(agent_id, email)
         responses = agent_manager._load_responses(project)
-        stored_events = responses.get("events", [])
+        stored_events = responses.get("events") or []
+        if not isinstance(stored_events, list):
+            stored_events = []
 
         # Replay any stored events the client missed while disconnected.
         # Stored events wrap fields under "payload"; unwrap them to match
         # the live event format the frontend expects.
         for i in range(from_event, len(stored_events)):
             stored = stored_events[i]
-            payload = stored.get("payload", {})
+            if not isinstance(stored, dict):
+                continue
+            payload = stored.get("payload", {}) or {}
             live_event = {"type": stored.get("type", ""), **payload}
             yield f"data: {json.dumps(live_event, ensure_ascii=False)}\n\n"
 
@@ -407,10 +411,14 @@ async def agent_events(agent_id: str, request: Request, from_event: int = 0):
         # Final flush of events stored after tailing stopped.
         project = agent_manager._get_project(agent_id, email)
         responses = agent_manager._load_responses(project)
-        final_events = responses.get("events", [])
+        final_events = responses.get("events") or []
+        if not isinstance(final_events, list):
+            final_events = []
         for i in range(len(stored_events), len(final_events)):
             stored = final_events[i]
-            payload = stored.get("payload", {})
+            if not isinstance(stored, dict):
+                continue
+            payload = stored.get("payload", {}) or {}
             live_event = {"type": stored.get("type", ""), **payload}
             yield f"data: {json.dumps(live_event, ensure_ascii=False)}\n\n"
 

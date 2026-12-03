@@ -2041,13 +2041,16 @@ class AgentManager:
             # Persist every event to responses so the agent can be reconnected
             # after a tab close / network interruption. Transient events
             # (status, tool_activity, response_delta, context_window) are
-            # kept in memory and flushed to Supabase at the next save point.
+            # flushed to Supabase immediately so a reconnect can replay them.
             payload = {
                 key: value
                 for key, value in event.items()
                 if key != "type"
             }
             self._append_event(responses, event_type, payload)
+            self._save_state(agent_id, email, todos, responses)
+            if on_event is not None:
+                await on_event(event)
             if on_event is not None:
                 await on_event(event)
 
