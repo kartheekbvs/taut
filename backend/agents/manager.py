@@ -53,7 +53,6 @@ VALID_TASK_STATUSES = {
 }
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 WORKSPACES_DIR = BACKEND_DIR / "workspaces"
-MAX_TOOL_CALLS_PER_TASK = 32
 PREVIEW_IDLE_TIMEOUT_SECONDS = 10 * 60
 logger = logging.getLogger(__name__)
 
@@ -799,6 +798,9 @@ class AgentManager:
                     "reasoning in these updates. Continue until "
                     f"the assigned task is actually complete. The requested reasoning "
                     f"effort is {effort}; respect it and do not take low-effort shortcuts. "
+                    "You decide when the task is done based on the effort level; continue "
+                    "until you are confident the task is complete. There is no tool-call "
+                    "ceiling — run as many rounds as the effort warrants. "
                     "Treat the saved plan as authoritative. Do not repeat completed tasks; "
                     "use their saved outputs as completed work and continue only the "
                     "assigned unfinished task. "
@@ -916,10 +918,6 @@ class AgentManager:
                 return assistant_content
 
             tool_call_count += len(tool_calls)
-            if tool_call_count > MAX_TOOL_CALLS_PER_TASK:
-                raise AgentWorkflowError(
-                    f"Task exceeded the {MAX_TOOL_CALLS_PER_TASK} MCP call limit"
-                )
 
             for tool_index, tool_call in enumerate(tool_calls, 1):
                 try:

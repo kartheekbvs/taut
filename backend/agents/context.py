@@ -19,6 +19,8 @@ def _configured_context_window() -> int:
 
 AGENT_CONTEXT_WINDOW_TOKENS = _configured_context_window()
 MAX_TOOL_OUTPUT_CHARS = 10000
+
+
 PREVIEW_RUNTIME_GUIDANCE = (
     "Preview runtime: After implementation, the backend detects a project start "
     "command and launches it from the agent workspace. In hosted deployments the "
