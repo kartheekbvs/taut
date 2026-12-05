@@ -1861,7 +1861,7 @@
                     continue;
                 }
                 const content = document.createElement("p");
-                content.classList.add("chat-message", `${message.role}-message");
+                content.classList.add("chat-message", `${message.role}-message`);
                 content.textContent = message.content;
                 chat_messages.append(content);
             }
