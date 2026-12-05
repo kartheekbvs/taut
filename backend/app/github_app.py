@@ -19,7 +19,7 @@ from urllib.parse import urlencode
 import httpx
 
 GITHUB_APP_CLIENT_ID_DEFAULT = "Iv23lig7tEzxDLjmUHKO"
-GITHUB_APP_REDIRECT_URI_DEFAULT = "http://taut.twss.shop/github/app/callback"
+GITHUB_APP_REDIRECT_URI_DEFAULT = "https://taut.twss.shop/github/app/callback"
 GITHUB_AUTHORIZE_URL = "https://github.com/login/oauth/authorize"
 GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token"
 GITHUB_API_BASE = "https://api.github.com"
@@ -45,10 +45,16 @@ def github_app_client_secret() -> str | None:
     return os.getenv("github_app_client_secret") or os.getenv("github_secret")
 
 
+def github_app_redirect_uri_config() -> str | None:
+    """Explicitly configured redirect URI (environment only), if any."""
+
+    return os.getenv("github_app_redirect_uri")
+
+
 def github_app_redirect_uri() -> str:
     """Registered user-authorization callback for the GitHub App."""
 
-    return os.getenv("github_app_redirect_uri") or GITHUB_APP_REDIRECT_URI_DEFAULT
+    return github_app_redirect_uri_config() or GITHUB_APP_REDIRECT_URI_DEFAULT
 
 
 def generate_state() -> str:
@@ -57,13 +63,18 @@ def generate_state() -> str:
     return secrets.token_urlsafe(24)
 
 
-def authorize_url(state: str) -> str:
-    """Full GitHub App user authorization URL for the web flow."""
+def authorize_url(state: str, redirect_uri: str | None = None) -> str:
+    """Full GitHub App user authorization URL for the web flow.
+
+    ``redirect_uri`` optionally overrides the configured callback, e.g. the
+    origin of the incoming HTTP request (local development and production
+    need different, individually registered callback URLs).
+    """
 
     return GITHUB_AUTHORIZE_URL + "?" + urlencode(
         {
             "client_id": github_app_client_id(),
-            "redirect_uri": github_app_redirect_uri(),
+            "redirect_uri": redirect_uri or github_app_redirect_uri(),
             "scope": GITHUB_APP_SCOPE,
             "state": state,
         }
@@ -126,8 +137,12 @@ def token_expired(
     return now >= float(expires_at) - margin
 
 
-async def exchange_code(code: str) -> dict:
-    """Exchange a GitHub App authorization code for a user token."""
+async def exchange_code(code: str, redirect_uri: str | None = None) -> dict:
+    """Exchange a GitHub App authorization code for a user token.
+
+    ``redirect_uri`` must be the same value that was sent in the authorize
+    request; GitHub rejects the code exchange when the two differ.
+    """
 
     client_secret = github_app_client_secret()
     if not client_secret:
@@ -144,7 +159,7 @@ async def exchange_code(code: str) -> dict:
                 "client_id": github_app_client_id(),
                 "client_secret": client_secret,
                 "code": code,
-                "redirect_uri": github_app_redirect_uri(),
+                "redirect_uri": redirect_uri or github_app_redirect_uri(),
             },
         )
     token_data = _json_or_error(response)

@@ -708,15 +708,37 @@ async def github_callback(code: str, request: Request):
 def list_plugins():
     return {"plugins": github_app.plugin_catalog()}
 
+
+def _github_app_request_redirect_uri(request: Request) -> str:
+    """GitHub App redirect URI for the origin of this HTTP request.
+
+    GitHub matches the redirect_uri against the callback URLs registered on
+    the App, so it must follow the origin the user is actually visiting:
+    local development signs in from http://localhost:8000 while production
+    signs in from https://taut.twss.shop. An explicit
+    github_app_redirect_uri environment override still wins.
+    """
+
+    configured = github_app.github_app_redirect_uri_config()
+    if configured:
+        return configured
+    forwarded_proto = request.headers.get("x-forwarded-proto", "")
+    scheme = forwarded_proto.split(",")[0].strip() or request.url.scheme
+    host = request.headers.get("host") or request.url.netloc
+    return f"{scheme}://{host}/github/app/callback"
+
+
 @app.get("/github/app/authorize")
 async def github_app_authorize(request: Request, agent: str | None = None):
     state = github_app.generate_state()
+    redirect_uri = _github_app_request_redirect_uri(request)
     request.session["github_app_state"] = state
+    request.session["github_app_redirect_uri"] = redirect_uri
     if agent and re.fullmatch(github_app.AGENT_ID_PATTERN, agent):
         request.session["github_app_return"] = f"/agent/{agent}"
     else:
         request.session.pop("github_app_return", None)
-    return RedirectResponse(github_app.authorize_url(state))
+    return RedirectResponse(github_app.authorize_url(state, redirect_uri))
 
 
 @app.get("/github/app/callback")
@@ -737,8 +759,11 @@ async def github_app_callback(
             status_code=400,
             detail="GitHub App sign-in state mismatch; start the sign-in again",
         )
+    redirect_uri = request.session.pop(
+        "github_app_redirect_uri", None
+    ) or _github_app_request_redirect_uri(request)
     try:
-        token_data = await github_app.exchange_code(code)
+        token_data = await github_app.exchange_code(code, redirect_uri)
         identity = await github_app.fetch_user_identity(token_data["access_token"])
     except github_app.GithubAppError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

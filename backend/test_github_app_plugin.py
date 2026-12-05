@@ -4,10 +4,13 @@ Only the pure helpers are tested here; network calls to GitHub are exercised
 in real usage, not in these tests.
 """
 
+import asyncio
 import urllib.parse
 
+import httpx
 import pytest
 
+from app import github_app as github_app_module
 from app.github_app import (
     AGENT_ID_PATTERN,
     GITHUB_APP_CLIENT_ID_DEFAULT,
@@ -15,7 +18,9 @@ from app.github_app import (
     generate_state,
     github_app_client_id,
     github_app_redirect_uri,
+    github_app_redirect_uri_config,
     authorize_url,
+    exchange_code,
     plugin_catalog,
     primary_email,
     token_expired,
@@ -35,6 +40,23 @@ def test_redirect_uri_defaults_and_overrides(monkeypatch):
     assert github_app_redirect_uri() == GITHUB_APP_REDIRECT_URI_DEFAULT
     monkeypatch.setenv("github_app_redirect_uri", "https://example.com/cb")
     assert github_app_redirect_uri() == "https://example.com/cb"
+
+
+def test_redirect_uri_config_reports_env_only(monkeypatch):
+    monkeypatch.delenv("github_app_redirect_uri", raising=False)
+    assert github_app_redirect_uri_config() is None
+    monkeypatch.setenv("github_app_redirect_uri", "https://example.com/cb")
+    assert github_app_redirect_uri_config() == "https://example.com/cb"
+
+
+def test_authorize_url_accepts_request_redirect_uri(monkeypatch):
+    """An explicit redirect_uri (the request origin) wins over env/default."""
+
+    monkeypatch.setenv("github_app_redirect_uri", "https://env.example/cb")
+    url = authorize_url("state-1", "http://localhost:8000/github/app/callback")
+    query = dict(urllib.parse.parse_qsl(url.split("?", 1)[1]))
+    assert query["redirect_uri"] == "http://localhost:8000/github/app/callback"
+    assert query["state"] == "state-1"
 
 
 def test_generate_state_is_unique_and_long():
@@ -129,3 +151,31 @@ def test_agent_id_pattern_matches_safe_ids():
     assert not re.fullmatch(AGENT_ID_PATTERN, "../escape")
     assert not re.fullmatch(AGENT_ID_PATTERN, "")
     assert not re.fullmatch(AGENT_ID_PATTERN, "id with spaces")
+
+
+def test_exchange_code_sends_request_redirect_uri(monkeypatch):
+    """The token exchange must replay the redirect_uri of the authorize URL."""
+
+    captured = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["form"] = request.read().decode()
+        return httpx.Response(200, json={"access_token": "ghu_token"})
+
+    class MockAsyncClient(httpx.AsyncClient):
+        def __init__(self, *args, **kwargs):
+            kwargs["transport"] = httpx.MockTransport(handler)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(github_app_module.httpx, "AsyncClient", MockAsyncClient)
+    monkeypatch.setenv("github_app_client_secret", "test_secret")
+    monkeypatch.setenv("github_app_redirect_uri", "https://env.example/cb")
+
+    token_data = asyncio.run(
+        exchange_code("code123", "http://localhost:8000/github/app/callback")
+    )
+
+    assert token_data["access_token"] == "ghu_token"
+    form = dict(urllib.parse.parse_qsl(captured["form"]))
+    assert form["redirect_uri"] == "http://localhost:8000/github/app/callback"
+    assert form["code"] == "code123"
