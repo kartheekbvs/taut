@@ -44,6 +44,14 @@ class AgentFileSelectionRequest(BaseModel):
 class AgentTaskRunRequest(BaseModel):
     effort: Literal["low", "medium", "high", "max"] = "medium"
 
+class AgentGithubConnectRequest(BaseModel):
+    repo: str
+    branch: str | None = None
+    token: str | None = None
+
+class AgentGithubPushRequest(BaseModel):
+    commit_message: str
+
 logger = logging.getLogger(__name__)
 
 # Background agent runs that persist beyond a single SSE / HTTP connection.
@@ -593,7 +601,9 @@ async def open_agent_preview(agent_id: str, request: Request):
 @app.get("/api/github")
 async def github_login():
     return RedirectResponse(
-        f"https://github.com/login/oauth/authorize?client_id={CLIENT_ID}&scope=user%3Aemail"
+        "https://github.com/login/oauth/authorize"
+        "?client_id={}".format(CLIENT_ID)
+        + "&scope=user%3Aemail+repo"
     )
 
 
@@ -669,6 +679,7 @@ async def github_callback(code: str, request: Request):
 
     request.session["email"] = email
     request.session["user"] = github_user.get("login")
+    request.session["github_token"] = access_token
 
     return RedirectResponse("/")
 @app.get("/api/me")
@@ -809,7 +820,72 @@ def load_agents(request: Request):
                 "agent_name": row.get("title") or "Agent",
             })
     return {"agent_data": agent_data}
-@app.get("/api/agent_name")
-def get_agent_name():
-    model = llm.model
-    return {"agent_name" : model}
+
+@app.get("/api/agents/{agent_id}/github")
+async def get_agent_github(agent_id: str, request: Request):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    try:
+        return await agent_manager.github_status(agent_id, email)
+    except AgentWorkflowError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+@app.post("/api/agents/{agent_id}/github/connect")
+async def connect_agent_github(agent_id: str, req: AgentGithubConnectRequest, request: Request):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    token = req.token or request.session.get("github_token")
+    if not token:
+        raise HTTPException(
+            status_code=400,
+            detail="No GitHub token is available; sign in again to grant repo "
+            "access, or paste a personal access token with repo scope",
+        )
+    try:
+        return await agent_manager.connect_github(
+            agent_id,
+            email,
+            req.repo,
+            token,
+            req.branch,
+        )
+    except AgentWorkflowError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+@app.post("/api/agents/{agent_id}/github/disconnect")
+async def disconnect_agent_github(agent_id: str, request: Request):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    try:
+        return await agent_manager.disconnect_github(agent_id, email)
+    except AgentWorkflowError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+@app.post("/api/agents/{agent_id}/github/pull")
+async def pull_agent_github(agent_id: str, request: Request):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    try:
+        return await agent_manager.github_pull(agent_id, email)
+    except AgentWorkflowError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+@app.post("/api/agents/{agent_id}/github/push")
+async def push_agent_github(agent_id: str, req: AgentGithubPushRequest, request: Request):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    if not req.commit_message.strip():
+        raise HTTPException(status_code=400, detail="Commit message cannot be empty")
+    try:
+        return await agent_manager.github_push(
+            agent_id,
+            email,
+            req.commit_message,
+        )
+    except AgentWorkflowError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
