@@ -2331,8 +2331,6 @@ class AgentManager:
             self._save_state(agent_id, email, todos, responses)
             if on_event is not None:
                 await on_event(event)
-            if on_event is not None:
-                await on_event(event)
 
         if resume_command and not has_resumable_tasks:
             message = "The saved plan is already complete; there are no tasks to resume."

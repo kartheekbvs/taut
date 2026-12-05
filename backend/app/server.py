@@ -396,6 +396,11 @@ async def agent_events(agent_id: str, request: Request, from_event: int = 0):
         stored_events = responses.get("events") or []
         if not isinstance(stored_events, list):
             stored_events = []
+        # Snapshot the stored length now: the manager appends to this list
+        # while the stream runs, so len(stored_events) at flush time would
+        # already include events the queue delivered live (and would skip
+        # them a second time, dropping the tail of the run).
+        stored_count = len(stored_events)
 
         # Replay any stored events the client missed while disconnected.
         # Stored events wrap fields under "payload"; unwrap them to match
@@ -408,23 +413,37 @@ async def agent_events(agent_id: str, request: Request, from_event: int = 0):
             live_event = {"type": stored.get("type", ""), **payload}
             yield f"data: {json.dumps(live_event, ensure_ascii=False)}\n\n"
 
-        # Tail live events while the agent is still running.
+        # Tail live events while the agent is still running. Events are
+        # persisted before they are queued, so any queue backlog was already
+        # replayed above (or covered by the final flush below); drain it so a
+        # mid-run reconnect does not re-deliver old events.
         queue = _agent_event_queues.get(agent_id)
+        tailed = 0
         if queue and agent_manager._is_agent_running(agent_id):
+            while True:
+                try:
+                    drained = queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+                _ = drained
             while agent_manager._is_agent_running(agent_id):
                 try:
                     event = await asyncio.wait_for(queue.get(), timeout=15)
+                    tailed += 1
                     yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
                 except asyncio.TimeoutError:
                     yield f"data: {json.dumps({'type': 'heartbeat'})}\n\n"
 
-        # Final flush of events stored after tailing stopped.
+        # Final flush of events stored after tailing stopped. Skip the
+        # events already delivered live from the queue (stored snapshot
+        # length + tailed count) so they are not sent twice within one
+        # connection.
         project = agent_manager._get_project(agent_id, email)
         responses = agent_manager._load_responses(project)
         final_events = responses.get("events") or []
         if not isinstance(final_events, list):
             final_events = []
-        for i in range(len(stored_events), len(final_events)):
+        for i in range(stored_count + tailed, len(final_events)):
             stored = final_events[i]
             if not isinstance(stored, dict):
                 continue

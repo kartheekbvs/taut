@@ -259,6 +259,9 @@
         const agent_github_busy = new Set();
         const agent_plugins = new Map();
         let plugin_catalog = [];
+        // Number of stored agent events already rendered, so reconnecting to
+        // /events with from_event never replays past answers as live ones.
+        const agent_events_seen = new Map();
         let chat_streaming = false;
 
         function setAgentRunning(agent_id, running)
@@ -416,7 +419,7 @@
             agent_state_pollers.set(agent_id, timer);
         }
 
-        async function readAgentEventStream(response, handleEvent)
+        async function readAgentEventStream(response, handleEvent, agent_id)
         {
             if (!response.headers.get("content-type")?.includes("text/event-stream")) {
                 throw new Error("Agent did not start a live response stream");
@@ -428,7 +431,16 @@
             const dispatchFrame = async frame => {
                 for (const line of frame.split(/\r?\n/)) {
                     if (line.startsWith("data: ")) {
-                        await handleEvent(JSON.parse(line.slice(6)));
+                        const event = JSON.parse(line.slice(6));
+                        // Count every stored agent event received so the next
+                        // /events connection can skip past it with from_event.
+                        if (agent_id && event && event.type !== "heartbeat") {
+                            agent_events_seen.set(
+                                agent_id,
+                                (agent_events_seen.get(agent_id) || 0) + 1
+                            );
+                        }
+                        await handleEvent(event);
                     }
                 }
             };
@@ -540,7 +552,7 @@
                     } else if (event.type === "error") {
                         throw new Error(event.message || "Could not create task plan");
                     }
-                });
+                }, agent_id);
                 if (!finished && !stopped) {
                     throw new Error("Planner stream ended before completion");
                 }
@@ -770,8 +782,11 @@
                 }
 
                 // Connect to SSE events endpoint for live updates.
+                // Only receive events this tab has not rendered yet, so a new
+                // prompt never re-replays the agent's past answers.
+                const from_event = agent_events_seen.get(agent_id) || 0;
                 const eventsResponse = await fetch(
-                    "/api/agents/" + encodeURIComponent(agent_id) + "/events"
+                    "/api/agents/" + encodeURIComponent(agent_id) + "/events?from_event=" + from_event
                 );
                 if (!eventsResponse.ok) {
                     throw new Error(await getErrorMessage(eventsResponse, "Could not open agent event stream"));
@@ -910,7 +925,7 @@
                     }
                 };
 
-                await readAgentEventStream(eventsResponse, handleEvent);
+                await readAgentEventStream(eventsResponse, handleEvent, agent_id);
                 if (!completed) {
                     throw new Error("Agent response stream ended before completion");
                 }
@@ -1073,7 +1088,7 @@
                 if (!response.ok) {
                     throw new Error(await getErrorMessage(response, "Could not run task"));
                 }
-                await readAgentEventStream(response, handleEvent);
+                await readAgentEventStream(response, handleEvent, agent_id);
                 if (!finished) throw new Error("Task stream ended before completion");
             } catch (error) {
                 if (current_agent_id === agent_id) {
