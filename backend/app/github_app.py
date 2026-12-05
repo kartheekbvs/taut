@@ -51,13 +51,18 @@ def github_app_client_secret() -> str | None:
     )
 
 
+def github_app_redirect_uri_config() -> str | None:
+    """Explicitly configured callback URI from env vars, or None if unset."""
+    value = os.getenv("github_app_redirect_uri") or os.getenv(
+        "GITHUB_APP_REDIRECT_URI"
+    )
+    cleaned = value.strip() if value else ""
+    return cleaned or None
+
+
 def github_app_redirect_uri() -> str:
     """Registered user-authorization callback for the GitHub App."""
-    return (
-        os.getenv("github_app_redirect_uri")
-        or os.getenv("GITHUB_APP_REDIRECT_URI")
-        or GITHUB_APP_REDIRECT_URI_DEFAULT
-    )
+    return github_app_redirect_uri_config() or GITHUB_APP_REDIRECT_URI_DEFAULT
 
 
 def generate_state() -> str:
@@ -65,7 +70,7 @@ def generate_state() -> str:
     return secrets.token_urlsafe(24)
 
 
-def authorize_url(state: str) -> str:
+def authorize_url(state: str, redirect_uri: str | None = None) -> str:
     """Full GitHub App user authorization URL for the web flow."""
     return (
         GITHUB_AUTHORIZE_URL
@@ -73,7 +78,7 @@ def authorize_url(state: str) -> str:
         + urlencode(
             {
                 "client_id": github_app_client_id(),
-                "redirect_uri": github_app_redirect_uri(),
+                "redirect_uri": redirect_uri or github_app_redirect_uri(),
                 "scope": GITHUB_APP_SCOPE,
                 "state": state,
             }
@@ -134,7 +139,7 @@ def token_expired(
     return now >= float(expires_at) - margin
 
 
-async def exchange_code(code: str) -> dict:
+async def exchange_code(code: str, redirect_uri: str | None = None) -> dict:
     """Exchange a GitHub App authorization code for a user token."""
     client_secret = github_app_client_secret()
     if not client_secret:
@@ -151,7 +156,7 @@ async def exchange_code(code: str) -> dict:
                 "client_id": github_app_client_id(),
                 "client_secret": client_secret,
                 "code": code,
-                "redirect_uri": github_app_redirect_uri(),
+                "redirect_uri": redirect_uri or github_app_redirect_uri(),
             },
         )
     token_data = _json_or_error(response)
