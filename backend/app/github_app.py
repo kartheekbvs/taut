@@ -105,7 +105,20 @@ def plugin_catalog() -> list[dict]:
                 "scope": GITHUB_APP_SCOPE,
             },
             "tools": ["github_status", "github_pull", "github_push"],
-        }
+        },
+        {
+            "id": "web",
+            "name": "Web Search & Reader",
+            "provider": "TAUT",
+            "description": (
+                "Search the live web and read public webpages in real time "
+                "for current facts, research, documentation, and news."
+            ),
+            "auth": {
+                "kind": "none",
+            },
+            "tools": ["web_search", "web_read"],
+        },
     ]
 
 
