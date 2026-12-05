@@ -724,6 +724,51 @@ async def github_callback(code: str, request: Request):
 def list_plugins():
     return {"plugins": github_app.plugin_catalog()}
 
+@app.get("/api/github/app/repositories")
+async def github_app_repositories(request: Request):
+    """Repositories the signed-in user can reach through the GitHub App.
+
+    A GitHub App user access token only reaches repositories where the App
+    is installed (the OAuth 'repo' scope does not apply to GitHub Apps), so
+    the GitHub plugin panel offers this list after sign-in instead of a
+    blind owner/name guess.
+    """
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    token = await session_github_token(request)
+    if not token:
+        return {
+            "signed_in": False,
+            "repositories": [],
+            "install_url": github_app.app_install_url(),
+        }
+    try:
+        repositories, app_slug = await github_app.list_accessible_repositories(token)
+    except github_app.GithubAppError:
+        # Classic OAuth tokens cannot list installations; the manual form
+        # with a personal access token still works for those sessions.
+        return {
+            "signed_in": True,
+            "repositories": [],
+            "listing_available": False,
+            "install_url": github_app.app_install_url(),
+        }
+    except httpx.TimeoutException as exc:
+        raise HTTPException(
+            status_code=504,
+            detail="GitHub request timed out. Check your internet connection and try again.",
+        ) from exc
+    return {
+        "signed_in": True,
+        "repositories": repositories,
+        "listing_available": True,
+        "install_url": github_app.app_install_url(
+            app_slug or github_app.github_app_slug()
+        ),
+    }
+
+
 @app.get("/api/agents/{agent_id}/plugins")
 async def get_agent_plugins(agent_id: str, request: Request):
     email = request.session.get("email")
@@ -1012,6 +1057,27 @@ async def connect_agent_github(agent_id: str, req: AgentGithubConnectRequest, re
             detail="No GitHub token is available; sign in again to grant repo "
             "access, or paste a personal access token with repo scope",
         )
+    if not req.token:
+        # GitHub App session token: the App must be installed on the target
+        # repository for the token to reach it at all. Check the accessible
+        # list first so the failure message tells the user what to do.
+        try:
+            repositories, _slug = await github_app.list_accessible_repositories(token)
+        except (github_app.GithubAppError, httpx.TimeoutException):
+            repositories = None
+        if repositories is not None:
+            names = {repo["full_name"].casefold() for repo in repositories}
+            if req.repo.strip().strip("/").casefold() not in names:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "The EntropyApp-agent GitHub App is not installed on "
+                        f"{req.repo.strip().strip('/')}; open the install page "
+                        "for the GitHub App, install it on that repository, and "
+                        "refresh the repository list — or paste a personal "
+                        "access token with repo scope below"
+                    ),
+                )
     try:
         return await agent_manager.connect_github(
             agent_id,

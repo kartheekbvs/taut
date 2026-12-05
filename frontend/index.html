@@ -199,6 +199,11 @@
                                 <a id="agent-github-signin" class="agent-github-oauth-btn" href="/github/app/authorize">Sign in with the EntropyApp-agent GitHub App</a>
                                 <span class="agent-github-hint">Authorizes repository access through your GitHub App; then connect the repository below.</span>
                             </div>
+                            <div class="agent-github-repos" id="agent-github-repos" hidden>
+                                <p class="agent-github-hint" id="agent-github-repos-title">Repositories reachable through the installed GitHub App:</p>
+                                <div class="agent-github-repos-list" id="agent-github-repos-list"></div>
+                                <button type="button" id="agent-github-repos-refresh" onclick="loadAgentGithubRepositories(true)">Refresh repository list</button>
+                            </div>
                             <p id="agent-github-status">Loading connection status...</p>
                             <form class="agent-github-connect" id="agent-github-connect-form" onsubmit="return false" hidden>
                                 <label>Repository <span class="agent-github-hint">owner/name</span>
@@ -274,6 +279,7 @@
         const agent_tool_activity = new Map();
         const agent_github = new Map();
         const agent_github_busy = new Set();
+        const agent_github_repos = new Map();
         const agent_plugins = new Map();
         let plugin_catalog = [];
         // Number of stored agent events already rendered, so reconnecting to
@@ -1177,6 +1183,7 @@
             const form = document.getElementById("agent-github-connect-form");
             const connected = document.getElementById("agent-github-connected");
             const oauth = document.getElementById("agent-github-oauth");
+            const repos = document.getElementById("agent-github-repos");
             if (!form || !connected) return;
             const signin = document.getElementById("agent-github-signin");
             if (signin && agent_id) {
@@ -1187,12 +1194,17 @@
                 form.hidden = false;
                 connected.hidden = true;
                 if (oauth) oauth.hidden = false;
+                if (repos) {
+                    repos.hidden = false;
+                    loadAgentGithubRepositories(false);
+                }
                 return;
             }
             status.textContent = "A GitHub repository is connected to this agent.";
             form.hidden = true;
             connected.hidden = false;
             if (oauth) oauth.hidden = true;
+            if (repos) repos.hidden = true;
             const repo_line = document.getElementById("agent-github-repo-line");
             repo_line.replaceChildren();
             const link = document.createElement("a");
@@ -1216,6 +1228,115 @@
                 parts.push(`Last push ${new Date(push.pushed_at).toLocaleString()}`);
             }
             document.getElementById("agent-github-sync-line").textContent = parts.join(" · ");
+        }
+
+        async function loadAgentGithubRepositories(force)
+        {
+            const agent_id = current_agent_id;
+            if (!agent_id) return;
+            if (!force && agent_github_repos.has(agent_id)) {
+                renderAgentGithubRepos();
+                return;
+            }
+            const list = document.getElementById("agent-github-repos-list");
+            if (list) list.textContent = "Loading repositories...";
+            try {
+                const response = await fetch("/api/github/app/repositories");
+                if (!response.ok) {
+                    throw new Error(await getErrorMessage(response, "Could not load the repository list"));
+                }
+                const data = await response.json();
+                agent_github_repos.set(agent_id, {
+                    signed_in: Boolean(data.signed_in),
+                    repositories: Array.isArray(data.repositories) ? data.repositories : [],
+                    listing_available: data.listing_available !== false,
+                    install_url: data.install_url || null
+                });
+            } catch (_) {
+                agent_github_repos.set(agent_id, {
+                    signed_in: false,
+                    repositories: [],
+                    listing_available: true,
+                    install_url: null
+                });
+            }
+            renderAgentGithubRepos();
+        }
+
+        function renderAgentGithubRepos()
+        {
+            const agent_id = current_agent_id;
+            const container = document.getElementById("agent-github-repos");
+            const list = document.getElementById("agent-github-repos-list");
+            const oauth = document.getElementById("agent-github-oauth");
+            if (!agent_id || !container || !list) return;
+            const info = agent_github_repos.get(agent_id) || {
+                signed_in: false, repositories: [], listing_available: true, install_url: null
+            };
+            const connection = agent_github.get(agent_id) || null;
+            if (connection && connection.repo) {
+                if (oauth) oauth.hidden = true;
+                return;
+            }
+            list.replaceChildren();
+            if (!info.signed_in) {
+                // Not signed in with the GitHub App: keep the sign-in row only.
+                if (oauth) oauth.hidden = false;
+                const hint = document.createElement("p");
+                hint.className = "agent-github-hint";
+                hint.textContent = "Sign in with the GitHub App to list your repositories here.";
+                list.append(hint);
+                return;
+            }
+            if (oauth) oauth.hidden = true;
+            if (!info.listing_available) {
+                const hint = document.createElement("p");
+                hint.className = "agent-github-hint";
+                hint.textContent =
+                    "This sign-in cannot list repositories; connect with owner/name " +
+                    "and a personal access token below.";
+                list.append(hint);
+                return;
+            }
+            if (!info.repositories.length) {
+                const hint = document.createElement("p");
+                hint.className = "agent-github-hint";
+                hint.textContent =
+                    "The GitHub App is not installed on any repository yet.";
+                const link = document.createElement("a");
+                link.href = info.install_url || "https://github.com/apps/entropyapp-agent/installations/new";
+                link.target = "_blank";
+                link.rel = "noopener";
+                link.textContent = "Install the EntropyApp-agent GitHub App";
+                hint.append(" ", link);
+                hint.append(", then refresh this list — or connect with a personal access token below.");
+                list.append(hint);
+                return;
+            }
+            for (const repo of info.repositories) {
+                const item = document.createElement("div");
+                item.className = "agent-github-repo-item";
+                const label = document.createElement("span");
+                label.className = "agent-github-repo-name";
+                label.textContent = repo.full_name;
+                if (repo.private) {
+                    const badge = document.createElement("span");
+                    badge.className = "agent-github-repo-badge";
+                    badge.textContent = "private";
+                    label.append(" ", badge);
+                }
+                const button = document.createElement("button");
+                button.type = "button";
+                button.textContent = "Connect & load files";
+                button.onclick = () => connectAgentGithubRepo(repo.full_name);
+                item.append(label, button);
+                list.append(item);
+            }
+        }
+
+        async function connectAgentGithubRepo(repo_full_name)
+        {
+            await connectAgentGithubWith(repo_full_name, null, null);
         }
 
         function agentPluginIds(agent_id)
@@ -1439,6 +1560,13 @@
                 showAgentError("Enter a repository like owner/name");
                 return;
             }
+            await connectAgentGithubWith(repo, branch || null, token || null);
+        }
+
+        async function connectAgentGithubWith(repo, branch, token)
+        {
+            const agent_id = current_agent_id;
+            if (!agent_id || !repo) return;
             setAgentGithubBusy(agent_id, true);
             const result = document.getElementById("agent-github-result");
             result.textContent = "Connecting and loading repository files...";

@@ -1311,8 +1311,10 @@ class AgentManager:
                     if not permissions.get("push"):
                         raise HTTPException(
                             status_code=400,
-                            detail="This token cannot push to the repository; grant it "
-                            "repo access or choose a repository you own",
+                            detail="This token cannot push to the repository; grant "
+                            "the GitHub App Contents read & write permission on the "
+                            "repository, or connect with a personal access token "
+                            "that has repo scope",
                         )
                     selected_branch = (
                         branch.strip()

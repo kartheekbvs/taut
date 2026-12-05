@@ -19,11 +19,14 @@ import httpx
 
 GITHUB_APP_CLIENT_ID_DEFAULT = "Iv23lig7tEzxDLjmUHKO"
 GITHUB_APP_REDIRECT_URI_DEFAULT = "https://taut.twss.shop/github/app/callback"
+GITHUB_APP_SLUG_DEFAULT = "entropyapp-agent"
 GITHUB_AUTHORIZE_URL = "https://github.com/login/oauth/authorize"
 GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token"
 GITHUB_API_BASE = "https://api.github.com"
 GITHUB_APP_SCOPE = "user:email repo"
 AGENT_ID_PATTERN = r"[A-Za-z0-9_-]{1,128}"
+MAX_INSTALLATIONS = 10
+MAX_ACCESSIBLE_REPOS = 100
 
 _http_timeout = httpx.Timeout(20.0, connect=10.0)
 
@@ -63,6 +66,118 @@ def github_app_redirect_uri_config() -> str | None:
 def github_app_redirect_uri() -> str:
     """Registered user-authorization callback for the GitHub App."""
     return github_app_redirect_uri_config() or GITHUB_APP_REDIRECT_URI_DEFAULT
+
+
+def github_app_slug() -> str:
+    """URL slug of the GitHub App, used to build its install page link."""
+    return (
+        os.getenv("github_app_slug")
+        or os.getenv("GITHUB_APP_SLUG")
+        or GITHUB_APP_SLUG_DEFAULT
+    )
+
+
+def app_install_url(slug: str | None = None) -> str:
+    """Install-page URL for installing the GitHub App on a repository."""
+    return f"https://github.com/apps/{slug or github_app_slug()}/installations/new"
+
+
+def parse_installations(payload: object) -> list[dict]:
+    """Extract installation ids and the app slug from GET /user/installations."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("installations"), list):
+        raise GithubAppError(
+            "GitHub returned an unexpected installation listing; try signing in again"
+        )
+    installations = []
+    app_slug = ""
+    for entry in payload["installations"]:
+        if not isinstance(entry, dict) or not entry.get("id"):
+            continue
+        installations.append({"id": entry["id"]})
+        slug = entry.get("app_slug")
+        if isinstance(slug, str) and slug and not app_slug:
+            app_slug = slug
+    return installations, app_slug
+
+
+def parse_installation_repositories(
+    payload: object, installation_id: object
+) -> list[dict]:
+    """Normalize GET /user/installations/{id}/repositories for the picker."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("repositories"), list):
+        raise GithubAppError(
+            "GitHub returned an unexpected repository listing; try signing in again"
+        )
+    repositories = []
+    for entry in payload["repositories"]:
+        if not isinstance(entry, dict) or not entry.get("full_name"):
+            continue
+        permissions = entry.get("permissions")
+        repositories.append(
+            {
+                "full_name": str(entry["full_name"]),
+                "default_branch": str(entry.get("default_branch") or "main"),
+                "private": bool(entry.get("private")),
+                "push": bool(
+                    isinstance(permissions, dict) and permissions.get("push")
+                ),
+                "installation_id": installation_id,
+            }
+        )
+    return repositories
+
+
+async def list_accessible_repositories(
+    access_token: str, client: httpx.AsyncClient | None = None
+) -> tuple[list[dict], str]:
+    """Repositories this user can reach through the installed GitHub App.
+
+    A GitHub App user access token only reaches repositories where the App
+    is installed (the 'repo' OAuth scope does not apply to GitHub Apps), so
+    the picker lists those installations instead of guessing.
+    """
+    owned_client = client is None
+    if client is None:
+        client = httpx.AsyncClient(timeout=_http_timeout)
+    try:
+        response = await client.get(
+            f"{GITHUB_API_BASE}/user/installations?per_page=100",
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Accept": "application/vnd.github+json",
+            },
+        )
+        if response.status_code != 200:
+            raise GithubAppError(
+                "Repository listing is unavailable for this sign-in; "
+                "connect with a repository owner/name and a personal access "
+                "token with repo scope instead"
+            )
+        installations, app_slug = parse_installations(response.json())
+        merged: dict[str, dict] = {}
+        for installation in installations[:MAX_INSTALLATIONS]:
+            repos_response = await client.get(
+                f"{GITHUB_API_BASE}/user/installations/"
+                f"{installation['id']}/repositories?per_page=100",
+                headers={
+                    "Authorization": f"Bearer {access_token}",
+                    "Accept": "application/vnd.github+json",
+                },
+            )
+            if repos_response.status_code != 200:
+                continue
+            for repo in parse_installation_repositories(
+                repos_response.json(), installation["id"]
+            ):
+                merged.setdefault(repo["full_name"].casefold(), repo)
+                if len(merged) >= MAX_ACCESSIBLE_REPOS:
+                    break
+            if len(merged) >= MAX_ACCESSIBLE_REPOS:
+                break
+        return list(merged.values()), app_slug
+    finally:
+        if owned_client:
+            await client.aclose()
 
 
 def generate_state() -> str:

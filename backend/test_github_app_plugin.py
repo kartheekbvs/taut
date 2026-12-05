@@ -186,3 +186,171 @@ def test_exchange_code_sends_request_redirect_uri(monkeypatch):
     form = dict(urllib.parse.parse_qsl(captured["form"]))
     assert form["redirect_uri"] == "http://localhost:8000/github/app/callback"
     assert form["code"] == "code123"
+
+
+def test_github_app_slug_default_and_env_override(monkeypatch):
+    from app.github_app import GITHUB_APP_SLUG_DEFAULT
+
+    monkeypatch.delenv("github_app_slug", raising=False)
+    monkeypatch.delenv("GITHUB_APP_SLUG", raising=False)
+    assert github_app_module.github_app_slug() == GITHUB_APP_SLUG_DEFAULT
+    monkeypatch.setenv("github_app_slug", "custom-slug")
+    assert github_app_module.github_app_slug() == "custom-slug"
+
+
+def test_app_install_url_uses_slug():
+    from app.github_app import app_install_url
+
+    assert (
+        app_install_url("my-app")
+        == "https://github.com/apps/my-app/installations/new"
+    )
+    assert app_install_url().startswith("https://github.com/apps/")
+    assert app_install_url().endswith("/installations/new")
+
+
+def test_parse_installations_extracts_ids_and_slug():
+    from app.github_app import parse_installations
+
+    payload = {
+        "installations": [
+            {"id": 1, "app_slug": "entropyapp-agent"},
+            {"id": 2, "app_slug": "entropyapp-agent"},
+            {"no_id": True},
+            "junk",
+        ]
+    }
+    installations, app_slug = parse_installations(payload)
+    assert installations == [{"id": 1}, {"id": 2}]
+    assert app_slug == "entropyapp-agent"
+    with pytest.raises(github_app_module.GithubAppError):
+        parse_installations({"nope": []})
+    with pytest.raises(github_app_module.GithubAppError):
+        parse_installations(None)
+
+
+def test_parse_installation_repositories_normalizes_entries():
+    from app.github_app import parse_installation_repositories
+
+    payload = {
+        "repositories": [
+            {
+                "full_name": "kartheekbvs/taut",
+                "default_branch": "main",
+                "private": False,
+                "permissions": {"push": True, "pull": True},
+            },
+            {
+                "full_name": "octocat/Hello-World",
+                "private": True,
+                "permissions": {"push": False},
+            },
+            "junk",
+            {"no_name": True},
+        ]
+    }
+    repositories = parse_installation_repositories(payload, 42)
+    assert repositories == [
+        {
+            "full_name": "kartheekbvs/taut",
+            "default_branch": "main",
+            "private": False,
+            "push": True,
+            "installation_id": 42,
+        },
+        {
+            "full_name": "octocat/Hello-World",
+            "default_branch": "main",
+            "private": True,
+            "push": False,
+            "installation_id": 42,
+        },
+    ]
+    with pytest.raises(github_app_module.GithubAppError):
+        parse_installation_repositories({}, 1)
+
+
+def test_list_accessible_repositories_merges_installations(monkeypatch):
+    """The picker lists repositories the installed App can reach."""
+    from app.github_app import list_accessible_repositories
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/user/installations":
+            return httpx.Response(
+                200,
+                json={
+                    "installations": [
+                        {"id": 1, "app_slug": "entropyapp-agent"},
+                        {"id": 2, "app_slug": "entropyapp-agent"},
+                    ]
+                },
+            )
+        if path == "/user/installations/1/repositories":
+            return httpx.Response(
+                200,
+                json={
+                    "repositories": [
+                        {
+                            "full_name": "kartheekbvs/taut",
+                            "default_branch": "main",
+                            "private": False,
+                            "permissions": {"push": True},
+                        }
+                    ]
+                },
+            )
+        if path == "/user/installations/2/repositories":
+            return httpx.Response(
+                200,
+                json={
+                    "repositories": [
+                        {
+                            "full_name": "KARTHEEKBVS/taut",
+                            "default_branch": "main",
+                            "private": False,
+                            "permissions": {"push": True},
+                        },
+                        {
+                            "full_name": "kartheekbvs/other",
+                            "private": True,
+                            "permissions": {"push": True},
+                        },
+                    ]
+                },
+            )
+        return httpx.Response(404, json={"message": "Not Found"})
+
+    class MockAsyncClient(httpx.AsyncClient):
+        def __init__(self, *args, **kwargs):
+            kwargs["transport"] = httpx.MockTransport(handler)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(github_app_module.httpx, "AsyncClient", MockAsyncClient)
+
+    repositories, app_slug = asyncio.run(
+        list_accessible_repositories("ghu_token")
+    )
+    names = sorted(repo["full_name"] for repo in repositories)
+    # Duplicate repos across installations are merged case-insensitively.
+    assert names == ["kartheekbvs/other", "kartheekbvs/taut"]
+    assert app_slug == "entropyapp-agent"
+    assert all(repo["installation_id"] in (1, 2) for repo in repositories)
+
+
+def test_list_accessible_repositories_rejects_non_listing_signin(monkeypatch):
+    """Classic tokens cannot list installations; the failure is graceful."""
+    from app.github_app import list_accessible_repositories
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, json={"message": "Forbidden"})
+
+    class MockAsyncClient(httpx.AsyncClient):
+        def __init__(self, *args, **kwargs):
+            kwargs["transport"] = httpx.MockTransport(handler)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(github_app_module.httpx, "AsyncClient", MockAsyncClient)
+
+    with pytest.raises(github_app_module.GithubAppError):
+        asyncio.run(list_accessible_repositories("gho_classic_token"))

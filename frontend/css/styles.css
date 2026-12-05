@@ -922,3 +922,76 @@ main {
 .agent-github-oauth-btn:hover {
     background: #3a3a3a;
 }
+
+/* GitHub App repository picker in the GitHub plugin panel */
+.agent-github-repos[hidden] {
+    display: none;
+}
+
+.agent-github-repos {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-width: 420px;
+}
+
+.agent-github-repos-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-height: 180px;
+    overflow-y: auto;
+}
+
+.agent-github-repo-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px;
+    background: #262626;
+    border: 1px solid #3a3a3a;
+    border-radius: 6px;
+}
+
+.agent-github-repo-name {
+    font-size: 13px;
+    word-break: break-all;
+}
+
+.agent-github-repo-badge {
+    font-size: 11px;
+    color: #d7ba7d;
+    border: 1px solid #5a4f33;
+    border-radius: 4px;
+    padding: 0 4px;
+}
+
+.agent-github-repo-item button {
+    padding: 4px 10px;
+    background: #2f2f2f;
+    border: 1px solid #444;
+    border-radius: 6px;
+    color: #9dc7ff;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.agent-github-repo-item button:hover:not(:disabled) {
+    background: #3a3a3a;
+}
+
+#agent-github-repos-refresh {
+    align-self: flex-start;
+    padding: 4px 10px;
+    background: transparent;
+    border: 1px solid #444;
+    border-radius: 6px;
+    color: #aaa;
+    cursor: pointer;
+    font-size: 12px;
+}
+
+#agent-github-repos-refresh:hover {
+    background: #2f2f2f;
+}

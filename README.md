@@ -28,6 +28,17 @@ refreshes them from the stored refresh token when connecting a repository;
 the classic OAuth sign-in (`/api/github`) and personal access tokens remain
 available as fallbacks.
 
+A GitHub App user access token only reaches repositories where the App is
+installed — the OAuth `repo` scope does not apply to GitHub Apps. After
+sign-in, `GET /api/github/app/repositories` lists the repositories the App
+can reach for this user (`signed_in`, `repositories`, `listing_available`,
+and `install_url`), and the GitHub tab shows that list with one-click
+connect plus a refresh button. When the list is empty, install the App on
+a repository from the install page (`install_url`; slug override
+`github_app_slug`), then refresh. Connecting a repository the App cannot
+reach fails with a 400 that points at the install page, and the App needs
+the repository Contents read & write permission for `github_push`.
+
 Each agent can connect one GitHub repository from the plugin panel. Use
 `POST /api/agents/{agent_id}/github/connect` with an `owner/name` repository
 (and optionally a branch and a personal access token with `repo` scope), or the
