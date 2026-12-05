@@ -8,6 +8,7 @@ from mcp.server.fastmcp import FastMCP
 
 from taut_mcp.server.tools.browser import BrowserCompanion, register_browser_tools
 from taut_mcp.server.tools.files import register_file_tools
+from taut_mcp.server.tools.github import register_github_tools
 
 
 @asynccontextmanager
@@ -45,6 +46,7 @@ async def lifespan(server: FastMCP):
     browser_companion = None
     try:
         register_file_tools(server, workspace_root, selected_files)
+        register_github_tools(server, workspace_root)
         if browser_enabled:
             if not preview_url:
                 raise RuntimeError(

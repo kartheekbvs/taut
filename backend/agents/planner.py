@@ -26,12 +26,23 @@ class AgentPlanner:
         on_retry=None,
         saved_plan: list[dict] | None = None,
         previous_outputs: list[dict] | None = None,
+        github: dict | None = None,
     ):
         files = truncate_text(
             "\n".join(f"- {path}" for path in workspace_files)
             or "(workspace is empty)",
             12000,
         )
+        github_note = ""
+        if github:
+            github_note = (
+                f"GitHub connection: {github['repo']} on branch "
+                f"{github['branch']}. The executor can github_pull repository "
+                "files into the workspace and github_push verified changes as "
+                "one commit. Plan an initial github_pull when the request expects "
+                "work on the live repository contents, and a final github_push "
+                "task when the request asks to publish, sync, or update GitHub.\n\n"
+            )
         history = "\n".join(
             f"{message['role']}: "
             f"{truncate_text(str(message['content']), 1600)}"
@@ -105,6 +116,7 @@ class AgentPlanner:
                 "content": (
                     f"User request:\n{user_prompt}\n\n"
                     f"Previous conversation:\n{history}\n\n"
+                    f"{github_note}"
                     f"Current agent workspace files:\n{files}\n\n"
                     "Persisted agent memory (saved plan and completed work):\n"
                     f"{memory_text}\n\n{PREVIEW_RUNTIME_GUIDANCE}"
