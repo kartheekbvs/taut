@@ -117,6 +117,15 @@
                         <div class="chat-messages agent-messages"></div>
                     </div>
                     <form class="chat-composer" onsubmit="return false">
+                        <div class="agent-composer-header">
+                            <p id="model-name"></p>
+                            <button
+                                type="button"
+                                id="agent-resume-button"
+                                onclick="resumeAgentPlan()"
+                                hidden
+                            >Resume saved plan</button>
+                        </div>
                         <textarea class="chat-input" id="agent-user" placeholder="Enter your prompt"></textarea>
                         <select class="effort-select" id="agent-effort">
                             <option value="low">LOW</option>
@@ -125,13 +134,6 @@
                             <option value="max">MAX</option>
                         </select>
                         <button type="button" id="agent-plan-button" onclick="planAgent()">Plan tasks</button>
-                        <button
-                            type="button"
-                            id="agent-resume-button"
-                            onclick="resumeAgentPlan()"
-                            hidden
-                        >Resume saved plan</button>
-                        <p id="model-name"></p>
                         <button type="button" id="agent-send-button" onclick="sendAgent()">Send</button>
                         <button type="button" id="agent-stop-button" onclick="stopAgent()" hidden>
                             Stop agent
@@ -1704,10 +1706,6 @@
             } catch (e) {
                 p.textContent = "Model: unknown";
             }
-        }
-            });
-            const result= await data.json();
-            p.textContent = "result.agent_name"
         }
         init().catch(console.error);
 
