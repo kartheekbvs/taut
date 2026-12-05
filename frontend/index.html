@@ -634,6 +634,7 @@
             if (state.preview) {
                 switch_tab("agent-browser", "agentWindow");
             }
+            await agent_name();
         }
 
         async function createConversation(label)
@@ -1689,8 +1690,21 @@
         async function agent_name()
         {
             const p = document.getElementById("model-name");
-            const data = await fetch("/api/agent_name", {
-                "method" : "get"
+            try {
+                const data = await fetch("/api/agent_name", {
+                    method: "get",
+                    headers: { "Content-Type": "application/json" }
+                });
+                if (data.ok) {
+                    const result = await data.json();
+                    p.textContent = "Model: " + (result.agent_name || "unknown");
+                } else {
+                    p.textContent = "Model: unknown";
+                }
+            } catch (e) {
+                p.textContent = "Model: unknown";
+            }
+        }
             });
             const result= await data.json();
             p.textContent = "result.agent_name"
