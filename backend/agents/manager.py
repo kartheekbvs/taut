@@ -37,6 +37,10 @@ from sandbox.config import SandboxConfigurationError
 from sandbox.manager import get_project_sandbox
 from sandbox.workspace import RemoteWorkspace
 from taut_mcp.server.tools.files import resolve_path
+from taut_mcp.server.tools.github import (
+    GitHubClient,
+    parse_repo_spec,
+)
 from taut_mcp.server.tools.preview import (
     PreviewLaunchError,
     start_sandbox_preview,
@@ -407,6 +411,39 @@ class AgentManager:
             "payload": payload,
         })
 
+    @staticmethod
+    def _github_connection(responses: dict):
+        connection = responses.get("github")
+        if not isinstance(connection, dict):
+            return None
+        repo = connection.get("repo")
+        branch = connection.get("branch")
+        token = connection.get("token")
+        if not isinstance(repo, str) or not repo:
+            return None
+        if not isinstance(branch, str) or not branch:
+            return None
+        if not isinstance(token, str) or not token:
+            return None
+        return {"repo": repo, "branch": branch, "token": token}
+
+    @staticmethod
+    def _github_public_connection(responses: dict):
+        connection = responses.get("github")
+        if not isinstance(connection, dict):
+            return None
+        return {
+            key: connection.get(key)
+            for key in (
+                "repo",
+                "branch",
+                "default_branch",
+                "connected_at",
+                "last_pull",
+                "last_push",
+            )
+        }
+
     @asynccontextmanager
     async def _mcp_session(
         self,
@@ -419,6 +456,7 @@ class AgentManager:
         workspace_path = self._workspace_path(agent_id)
         if restore_workspace:
             await self._restore_local_workspace(agent_id, responses)
+        github_connection = self._github_connection(responses)
         server_params = StdioServerParameters(
             command=sys.executable,
             args=["-m", "taut_mcp.server.server"],
@@ -431,6 +469,15 @@ class AgentManager:
                 ),
                 "TAUT_BROWSER_ENABLED": str(browser_preview_url is not None).lower(),
                 "TAUT_BROWSER_PREVIEW_URL": browser_preview_url or "",
+                **(
+                    {
+                        "TAUT_GITHUB_REPO": github_connection["repo"],
+                        "TAUT_GITHUB_BRANCH": github_connection["branch"],
+                        "TAUT_GITHUB_TOKEN": github_connection["token"],
+                    }
+                    if github_connection
+                    else {}
+                ),
             },
             cwd=str(BACKEND_DIR),
         )
@@ -770,7 +817,24 @@ class AgentManager:
         record_response,
         checkpoint_workspace,
         plan_state=None,
+        github_connection=None,
     ):
+        github_guidance = ""
+        if github_connection:
+            github_guidance = (
+                " GitHub plugin: this workspace is connected to the GitHub "
+                f"repository {github_connection['repo']} on branch "
+                f"{github_connection['branch']}. Use github_status to inspect the "
+                "connection, github_pull to re-download repository files when the "
+                "workspace is empty or stale, and github_push with a clear "
+                "commit_message to publish finished workspace changes as one commit "
+                "to that branch. Pull before implementing if the workspace does not "
+                "match the repository, and push only when the overall request asks "
+                "to publish, sync, or update the GitHub repository, after the work "
+                "is verified with run_check or focused file reads. If the remote "
+                "branch moved after the last pull, github_push fails; run "
+                "github_pull first."
+            )
         openai_tools = [
             {
                 "type": "function",
@@ -815,6 +879,7 @@ class AgentManager:
                     "after implementation; do not start arbitrary processes yourself. "
                     "When browser checking is requested, use the browser tools and keep "
                     "fixes narrowly scoped. Finish with a concise, evidence-based summary."
+                    f"{github_guidance}"
                 ),
             },
             {
@@ -940,6 +1005,9 @@ class AgentManager:
                     "write_file": "Writing a workspace file...",
                     "delete_file": "Removing a workspace file...",
                     "run_check": "Running a workspace compile or test check...",
+                    "github_status": "Checking the connected GitHub repository...",
+                    "github_pull": "Downloading files from the connected GitHub repository...",
+                    "github_push": "Pushing workspace changes to the connected GitHub repository...",
                 }.get(tool_name, f"Using {tool_name}...")
                 await emit_event({"type": "status", "text": tool_status})
                 activity_id = (
@@ -948,7 +1016,7 @@ class AgentManager:
                 target = next(
                     (
                         arguments[key]
-                        for key in ("path", "target", "check", "query")
+                        for key in ("path", "target", "check", "query", "repo", "commit_message")
                         if isinstance(arguments.get(key), str)
                     ),
                     "",
@@ -988,6 +1056,8 @@ class AgentManager:
                     "write_file_bytes",
                     "write_selected",
                     "delete_file",
+                    "github_pull",
+                    "github_push",
                 }:
                     files, checkpoint = await checkpoint_workspace()
                     await emit_event({
@@ -1031,6 +1101,7 @@ class AgentManager:
             "selected_files": responses["selected_files"],
             "preview": responses["preview"],
             "workspace_snapshot": checkpoint,
+            "github": AgentManager._github_public_connection(responses),
             "running": running,
         }
 
@@ -1145,6 +1216,213 @@ class AgentManager:
         )
         self._save_state(agent_id, email, todos, responses)
         return {"selected_files": responses["selected_files"]}
+
+    async def connect_github(
+        self,
+        agent_id: str,
+        email: str,
+        repo: str,
+        token: str,
+        branch: str | None = None,
+    ):
+        """Validate a GitHub repository connection, store it, and pull its files."""
+
+        if self._is_agent_running(agent_id):
+            raise AgentWorkflowError("Stop the running agent before connecting GitHub")
+        try:
+            repo = parse_repo_spec(repo)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not isinstance(token, str) or not token.strip():
+            raise HTTPException(
+                status_code=400,
+                detail="A GitHub access token is required; sign in again with repo "
+                "access or paste a personal access token",
+            )
+        token = token.strip()
+
+        async with self._agent_lock(agent_id):
+            project = self._get_project(agent_id, email)
+            todos = self._load_todos(project)
+            responses = self._load_responses(project)
+            try:
+                async with GitHubClient(token, repo) as client:
+                    info = await client.repo_info()
+                    permissions = info.get("permissions") or {}
+                    if not permissions.get("push"):
+                        raise HTTPException(
+                            status_code=400,
+                            detail="This token cannot push to the repository; grant it "
+                            "repo access or choose a repository you own",
+                        )
+                    selected_branch = (
+                        branch.strip()
+                        if isinstance(branch, str) and branch.strip()
+                        else (info.get("default_branch") or "main")
+                    )
+                    await client.branch_sha(selected_branch)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Could not connect to GitHub repository: {exc}",
+                ) from exc
+
+            responses["github"] = {
+                "repo": repo,
+                "branch": selected_branch,
+                "token": token,
+                "default_branch": info.get("default_branch") or "main",
+                "connected_at": datetime.now(timezone.utc).isoformat(),
+                "last_pull": None,
+                "last_push": None,
+            }
+            self._append_event(
+                responses,
+                "github_connected",
+                {"repo": repo, "branch": selected_branch},
+            )
+            self._save_state(agent_id, email, todos, responses)
+
+        pull_result = await self.github_pull(agent_id, email)
+        return {
+            "connection": pull_result["connection"],
+            "pull": pull_result["pull"],
+            "files": pull_result["files"],
+        }
+
+    async def disconnect_github(self, agent_id: str, email: str):
+        """Remove the stored GitHub connection for this agent."""
+
+        if self._is_agent_running(agent_id):
+            raise AgentWorkflowError("Stop the running agent before disconnecting GitHub")
+        async with self._agent_lock(agent_id):
+            project = self._get_project(agent_id, email)
+            todos = self._load_todos(project)
+            responses = self._load_responses(project)
+            if not responses.get("github"):
+                return {"connected": False}
+            responses.pop("github", None)
+            self._append_event(responses, "github_disconnected", {})
+            self._save_state(agent_id, email, todos, responses)
+        return {"connected": False}
+
+    async def github_status(self, agent_id: str, email: str):
+        """Return the stored GitHub connection without the token."""
+
+        project = self._get_project(agent_id, email)
+        responses = self._load_responses(project)
+        return self._github_public_connection(responses)
+
+    async def github_pull(self, agent_id: str, email: str):
+        """Load the connected repository's files into the agent workspace."""
+
+        if self._is_agent_running(agent_id):
+            raise AgentWorkflowError(
+                "GitHub pull is unavailable while the agent is running"
+            )
+        async with self._agent_lock(agent_id):
+            project = self._get_project(agent_id, email)
+            todos = self._load_todos(project)
+            responses = self._load_responses(project)
+            if not self._github_connection(responses):
+                raise AgentWorkflowError("Connect a GitHub repository first")
+            async with self._mcp_session(agent_id, responses) as session:
+                result = await session.call_tool(
+                    "github_pull",
+                    arguments={"strategy": "replace"},
+                )
+                pull = self._tool_value(result)
+                if not isinstance(pull, dict):
+                    raise AgentWorkflowError("GitHub pull returned an invalid result")
+                connection = responses.get("github") or {}
+                connection["last_pull"] = {
+                    "commit_sha": pull.get("commit_sha"),
+                    "file_count": pull.get("file_count"),
+                    "pulled_at": datetime.now(timezone.utc).isoformat(),
+                }
+                self._save_state(agent_id, email, todos, responses)
+                files, _checkpoint = await self._checkpoint_workspace(
+                    session,
+                    agent_id,
+                    email,
+                    todos,
+                    responses,
+                )
+            if not responses.get("preview"):
+                self._clear_local_workspace(agent_id)
+            self._append_event(
+                responses,
+                "github_pulled",
+                {
+                    "repo": pull.get("repo"),
+                    "branch": pull.get("branch"),
+                    "file_count": pull.get("file_count"),
+                },
+            )
+            self._save_state(agent_id, email, todos, responses)
+        return {
+            "connection": self._github_public_connection(responses),
+            "files": files,
+            "pull": pull,
+        }
+
+    async def github_push(self, agent_id: str, email: str, commit_message: str):
+        """Commit workspace changes to the connected GitHub repository."""
+
+        if self._is_agent_running(agent_id):
+            raise AgentWorkflowError(
+                "GitHub push is unavailable while the agent is running"
+            )
+        async with self._agent_lock(agent_id):
+            project = self._get_project(agent_id, email)
+            todos = self._load_todos(project)
+            responses = self._load_responses(project)
+            if not self._github_connection(responses):
+                raise AgentWorkflowError("Connect a GitHub repository first")
+            message = (commit_message or "").strip()
+            if not message:
+                raise AgentWorkflowError("A commit message is required to push")
+            async with self._mcp_session(agent_id, responses) as session:
+                result = await session.call_tool(
+                    "github_push",
+                    arguments={"commit_message": message},
+                )
+                push = self._tool_value(result)
+                if not isinstance(push, dict):
+                    raise AgentWorkflowError("GitHub push returned an invalid result")
+                connection = responses.get("github") or {}
+                connection["last_push"] = {
+                    "committed": push.get("committed"),
+                    "commit": push.get("commit"),
+                    "changed": push.get("changed"),
+                    "added": push.get("added"),
+                    "deleted": push.get("deleted"),
+                    "pushed_at": datetime.now(timezone.utc).isoformat(),
+                }
+                self._save_state(agent_id, email, todos, responses)
+                files, _checkpoint = await self._checkpoint_workspace(
+                    session,
+                    agent_id,
+                    email,
+                    todos,
+                    responses,
+                )
+            if not responses.get("preview"):
+                self._clear_local_workspace(agent_id)
+            self._append_event(
+                responses,
+                "github_pushed",
+                {
+                    "committed": push.get("committed"),
+                    "commit_sha": (push.get("commit") or {}).get("sha"),
+                },
+            )
+            self._save_state(agent_id, email, todos, responses)
+        return {
+            "connection": self._github_public_connection(responses),
+            "files": files,
+            "push": push,
+        }
 
     async def create_checkpoint(self, agent_id: str, email: str):
         async with self._agent_lock(agent_id):
@@ -1747,6 +2025,7 @@ class AgentManager:
                     record_response,
                     checkpoint_workspace,
                     todos,
+                    github_connection=self._github_connection(responses),
                 )
                 files, checkpoint = await checkpoint_workspace()
             except (AgentWorkflowError, APIError, McpError, ValueError) as exc:
@@ -1842,6 +2121,7 @@ class AgentManager:
                             previous_outputs=list(
                                 responses["task_outputs"].values()
                             ),
+                            github=self._github_connection(responses),
                         )
 
                 if not reused_saved_plan:
@@ -2290,6 +2570,7 @@ class AgentManager:
                             record_response,
                             checkpoint_workspace,
                             todos,
+                            github_connection=self._github_connection(responses),
                         )
                         files, checkpoint = await checkpoint_workspace()
                     except (AgentWorkflowError, APIError, McpError, ValueError) as exc:
@@ -2671,6 +2952,7 @@ class AgentManager:
                     record_response,
                     checkpoint_workspace,
                     todos,
+                    github_connection=self._github_connection(responses),
                 )
                 files, checkpoint = await checkpoint_workspace()
             except (AgentWorkflowError, APIError, McpError, ValueError) as exc:
