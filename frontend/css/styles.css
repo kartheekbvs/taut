@@ -490,6 +490,18 @@ main {
     padding: 12px;
     background: #242424;
     border-top: 1px solid #444;
+    flex-wrap: wrap;
+}
+
+/* Agent composer header: full-width bar above the textarea holding the
+   model name, resume saved plan, plan tasks, start agent and stop agent. */
+.agent-composer-header {
+    flex: 0 0 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 0 12px 8px 12px;
 }
 
 .chat-input {
