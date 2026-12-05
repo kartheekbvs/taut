@@ -415,12 +415,20 @@
                     agent_files.set(agent_id, state.files);
                     agent_previews.set(agent_id, state.preview || null);
                     agent_selected_files.set(agent_id, state.selected_files);
+                    if (Array.isArray(state.plugins)) {
+                        agent_plugins.set(
+                            agent_id,
+                            state.plugins.filter(plugin => typeof plugin === "string")
+                        );
+                        saveAgentPlugins();
+                    }
                     setAgentRunning(agent_id, Boolean(state.running));
                     if (current_agent_id === agent_id) {
                         render_agent_messages(state.messages);
                         render_agent_todos(state.todos);
                         render_agent_files(state.files, state.selected_files);
                         setAgentPreview(state.preview);
+                        renderAgentPluginTabs();
                         if (state.preview) {
                             switch_tab("agent-browser", "agentWindow");
                         }
@@ -705,6 +713,13 @@
             agent_files.set(agent_id, state.files);
             agent_previews.set(agent_id, state.preview || null);
             agent_selected_files.set(agent_id, state.selected_files);
+            if (Array.isArray(state.plugins)) {
+                agent_plugins.set(
+                    agent_id,
+                    state.plugins.filter(plugin => typeof plugin === "string")
+                );
+                saveAgentPlugins();
+            }
             setAgentRunning(agent_id, Boolean(state.running));
             if (state.running) startAgentStatePolling(agent_id);
             else stopAgentStatePolling(agent_id);
@@ -1265,6 +1280,18 @@
             } catch (_) {}
         }
 
+        function persistAgentPlugins(agent_id)
+        {
+            // Keep the backend in sync so plugin tools are registered for the
+            // next run of this agent, not only in this browser's storage.
+            const plugins = agentPluginIds(agent_id);
+            fetch("/api/agents/" + encodeURIComponent(agent_id) + "/plugins", {
+                method: "POST",
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({plugins})
+            }).catch(() => {});
+        }
+
         async function loadPluginCatalog()
         {
             try {
@@ -1343,6 +1370,7 @@
             plugins.add(plugin_id);
             agent_plugins.set(current_agent_id, [...plugins]);
             saveAgentPlugins();
+            persistAgentPlugins(current_agent_id);
             closePluginMenu();
             renderAgentPluginTabs();
             if (plugin_id === "github") renderAgentGithub(current_agent_id);
@@ -1358,6 +1386,7 @@
                 agentPluginIds(current_agent_id).filter(id => id !== plugin_id)
             );
             saveAgentPlugins();
+            persistAgentPlugins(current_agent_id);
             renderAgentPluginTabs();
             const tab = document.getElementById("tab-agent-" + plugin_id);
             const panel = document.getElementById("panel-agent-" + plugin_id);

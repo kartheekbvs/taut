@@ -39,12 +39,17 @@ class ChatTitleRequest(BaseModel):
 class AgentRequest(BaseModel):
     user_prompt: str
     effort: Literal["low", "medium", "high", "max"] = "medium"
+    plugins: list[str] | None = None
 
 class AgentFileSelectionRequest(BaseModel):
     selected_files: list[str]
 
 class AgentTaskRunRequest(BaseModel):
     effort: Literal["low", "medium", "high", "max"] = "medium"
+    plugins: list[str] | None = None
+
+class AgentPluginsRequest(BaseModel):
+    plugins: list[str]
 
 class AgentGithubConnectRequest(BaseModel):
     repo: str
@@ -343,6 +348,11 @@ async def send_agent_message(agent_id: str, req: AgentRequest, request: Request)
     if agent_manager._is_agent_running(agent_id):
         return {"status": "running", "agent_id": agent_id}
 
+    # Persist the plugin selection sent with the run request so the MCP
+    # server registers the plugin tools (for example web_search / web_read).
+    if req.plugins is not None:
+        await agent_manager.save_plugins(agent_id, email, req.plugins)
+
     # Create an event queue so the /events endpoint can stream live updates.
     event_queue: asyncio.Queue = asyncio.Queue()
     _agent_event_queues[agent_id] = event_queue
@@ -470,6 +480,9 @@ async def plan_agent(agent_id: str, req: AgentRequest, request: Request):
         raise HTTPException(status_code=400, detail="Prompt cannot be empty")
 
     agent_manager._get_project(agent_id, email)
+    # Sync the plugin selection sent with the request before the run starts.
+    if req.plugins is not None:
+        await agent_manager.save_plugins(agent_id, email, req.plugins)
     return agent_event_stream(
         lambda emit: agent_manager.create_plan(
             agent_id,
@@ -492,6 +505,9 @@ async def run_agent_task(
     if not email:
         raise HTTPException(status_code=401, detail="Not authenticated")
     agent_manager._get_project(agent_id, email)
+    # Sync the plugin selection sent with the request before the task runs.
+    if req.plugins is not None:
+        await agent_manager.save_plugins(agent_id, email, req.plugins)
     return agent_event_stream(
         lambda emit: agent_manager.run_task(
             agent_id,
@@ -707,6 +723,30 @@ async def github_callback(code: str, request: Request):
 @app.get("/api/plugins")
 def list_plugins():
     return {"plugins": github_app.plugin_catalog()}
+
+@app.get("/api/agents/{agent_id}/plugins")
+async def get_agent_plugins(agent_id: str, request: Request):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    try:
+        return await agent_manager.get_plugins(agent_id, email)
+    except (AgentWorkflowError, WorkspaceStorageError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+@app.post("/api/agents/{agent_id}/plugins")
+async def save_agent_plugins(
+    agent_id: str,
+    req: AgentPluginsRequest,
+    request: Request,
+):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    try:
+        return await agent_manager.save_plugins(agent_id, email, req.plugins)
+    except (AgentWorkflowError, WorkspaceStorageError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 def _github_app_request_redirect_uri(request: Request) -> str:

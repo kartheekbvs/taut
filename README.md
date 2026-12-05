@@ -5,7 +5,16 @@
 Agent capabilities are plugins, not hardcoded panels. The agent window's
 **+ plugin** button opens a picker backed by `GET /api/plugins`; plugins are
 added per agent from that menu, and a stored repository connection keeps the
-GitHub tab visible for that agent. The GitHub plugin panel offers
+GitHub tab visible for that agent. The per-agent selection is persisted with
+the agent: `GET /api/agents/{agent_id}/plugins` reports the enabled plugins,
+and `POST /api/agents/{agent_id}/plugins` with `{"plugins": ["web"]}` stores
+them (the picker calls it automatically, and the send, plan, and run-task
+requests also accept a `plugins` array that is saved before the run starts).
+Enabled plugins gate the optional MCP tools registered for the run — for
+example the web plugin must be enabled for the agent to get `web_search` and
+`web_read`; file tools are always available. `GET /api/agents/{agent_id}/state`
+reports the enabled plugins so a reload or another device restores the picker.
+The GitHub plugin panel offers
 **Sign in with the EntropyApp-agent GitHub App**, which runs the GitHub App
 OAuth web flow through `GET /github/app/authorize` (optionally
 `?agent=<agent_id>` so the browser returns to that agent afterwards) and

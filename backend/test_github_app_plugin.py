@@ -79,15 +79,22 @@ def test_authorize_url_carries_oauth_parameters(monkeypatch):
 
 def test_plugin_catalog_advertises_the_github_app():
     catalog = plugin_catalog()
-    assert len(catalog) == 1
-    plugin = catalog[0]
-    assert plugin["id"] == "github"
+    ids = [plugin["id"] for plugin in catalog]
+    assert "github" in ids
+    plugin = next(item for item in catalog if item["id"] == "github")
     assert plugin["provider"] == "EntropyApp-agent"
     assert plugin["tools"] == ["github_status", "github_pull", "github_push"]
     auth = plugin["auth"]
     assert auth["authorize_path"] == "/github/app/authorize"
     assert auth["client_id"] == github_app_client_id()
     assert auth["scope"] == "user:email repo"
+
+
+def test_plugin_catalog_advertises_the_web_plugin():
+    catalog = plugin_catalog()
+    plugin = next(item for item in catalog if item["id"] == "web")
+    assert plugin["tools"] == ["web_search", "web_read"]
+    assert plugin["auth"] == {"kind": "none"}
 
 
 def test_token_session_fields_maps_expiry_and_refresh():

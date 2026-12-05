@@ -55,6 +55,10 @@ VALID_TASK_STATUSES = {
     "cancelled",
     "completed",
 }
+
+# Plugin ids the agent window can enable per agent; they gate which optional
+# MCP tools (for example web_search / web_read) are registered for the run.
+AGENT_PLUGIN_IDS = {"github", "web"}
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 WORKSPACES_DIR = BACKEND_DIR / "workspaces"
 PREVIEW_IDLE_TIMEOUT_SECONDS = 10 * 60
@@ -150,6 +154,20 @@ class AgentManager:
             for key, value in os.environ.items()
             if key.casefold() in allowed
         }
+
+    @staticmethod
+    def _agent_plugins(responses: dict):
+        """Known plugin ids enabled for this agent, deduplicated and sorted."""
+        stored = responses.get("plugins")
+        if not isinstance(stored, list):
+            return []
+        return sorted(
+            {
+                plugin_id
+                for plugin_id in stored
+                if isinstance(plugin_id, str) and plugin_id in AGENT_PLUGIN_IDS
+            }
+        )
 
     @staticmethod
     def _redact_mcp_stderr(output: str):
@@ -363,6 +381,7 @@ class AgentManager:
                 "task_outputs": {},
                 "events": [],
                 "selected_files": [],
+                "plugins": [],
                 "workspace_snapshot": None,
                 "preview": None,
             }
@@ -375,6 +394,7 @@ class AgentManager:
             "task_outputs": responses.get("task_outputs", {}),
             "events": responses.get("events", []),
             "selected_files": responses.get("selected_files", []),
+            "plugins": responses.get("plugins", []),
             "workspace_snapshot": responses.get("workspace_snapshot"),
             "preview": responses.get("preview"),
         }
@@ -457,6 +477,7 @@ class AgentManager:
         if restore_workspace:
             await self._restore_local_workspace(agent_id, responses)
         github_connection = self._github_connection(responses)
+        web_enabled = "web" in self._agent_plugins(responses)
         server_params = StdioServerParameters(
             command=sys.executable,
             args=["-m", "taut_mcp.server.server"],
@@ -467,6 +488,7 @@ class AgentManager:
                 "TAUT_SELECTED_FILES": json.dumps(
                     responses.get("selected_files", [])
                 ),
+                "TAUT_WEB_ENABLED": str(web_enabled).lower(),
                 "TAUT_BROWSER_ENABLED": str(browser_preview_url is not None).lower(),
                 "TAUT_BROWSER_PREVIEW_URL": browser_preview_url or "",
                 **(
@@ -1099,6 +1121,7 @@ class AgentManager:
             "events": responses["events"],
             "files": files,
             "selected_files": responses["selected_files"],
+            "plugins": AgentManager._agent_plugins(responses),
             "preview": responses["preview"],
             "workspace_snapshot": checkpoint,
             "github": AgentManager._github_public_connection(responses),
@@ -1216,6 +1239,42 @@ class AgentManager:
         )
         self._save_state(agent_id, email, todos, responses)
         return {"selected_files": responses["selected_files"]}
+
+    async def get_plugins(self, agent_id: str, email: str):
+        """Report the plugins currently enabled for this agent."""
+        project = self._get_project(agent_id, email)
+        responses = self._load_responses(project)
+        return {"plugins": self._agent_plugins(responses)}
+
+    async def save_plugins(self, agent_id: str, email: str, plugins):
+        """Store the plugin selection for this agent and report it back."""
+        if not isinstance(plugins, list) or not all(
+            isinstance(plugin_id, str) for plugin_id in plugins
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="plugins must be a list of plugin ids",
+            )
+        unknown = {
+            plugin_id for plugin_id in plugins if plugin_id not in AGENT_PLUGIN_IDS
+        }
+        if unknown:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unknown plugin ids: {', '.join(sorted(unknown))}",
+            )
+        async with self._agent_lock(agent_id):
+            project = self._get_project(agent_id, email)
+            todos = self._load_todos(project)
+            responses = self._load_responses(project)
+            responses["plugins"] = sorted(set(plugins))
+            self._append_event(
+                responses,
+                "plugins_changed",
+                {"plugins": responses["plugins"]},
+            )
+            self._save_state(agent_id, email, todos, responses)
+            return {"plugins": responses["plugins"]}
 
     async def connect_github(
         self,
