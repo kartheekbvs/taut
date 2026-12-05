@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import sys
 from pathlib import Path
 from contextlib import asynccontextmanager
 
@@ -16,14 +17,17 @@ from taut_mcp.server.tools.github import register_github_tools
 from taut_mcp.server.tools.web import register_web_tools
 
 
+def log(message: str):
+    """Write debug messages to stderr, never stdout."""
+    print(message, file=sys.stderr, flush=True)
+
+
 @asynccontextmanager
 async def lifespan(server: FastMCP):
 
-    print("[TAUT MCP] Starting MCP server...", flush=True)
+    log("[TAUT MCP] Starting MCP server...")
 
-    # --------------------------------------------------
     # 1. Project validation
-    # --------------------------------------------------
 
     project_id = os.getenv("TAUT_PROJECT_ID")
 
@@ -54,12 +58,10 @@ async def lifespan(server: FastMCP):
 
     workspace_root.mkdir(parents=True, exist_ok=True)
 
-    print(f"[TAUT MCP] Project: {project_id}", flush=True)
-    print(f"[TAUT MCP] Workspace: {workspace_root}", flush=True)
+    log(f"[TAUT MCP] Project: {project_id}")
+    log(f"[TAUT MCP] Workspace: {workspace_root}")
 
-    # --------------------------------------------------
     # 2. Selected files
-    # --------------------------------------------------
 
     try:
         selected_files = json.loads(
@@ -77,9 +79,7 @@ async def lifespan(server: FastMCP):
             "TAUT_SELECTED_FILES must be a list of file paths"
         )
 
-    # --------------------------------------------------
     # 3. Plugin configuration
-    # --------------------------------------------------
 
     browser_enabled = (
         os.getenv("TAUT_BROWSER_ENABLED", "false").lower() == "true"
@@ -91,20 +91,17 @@ async def lifespan(server: FastMCP):
 
     preview_url = os.getenv("TAUT_BROWSER_PREVIEW_URL", "")
 
-    print("[TAUT MCP] Plugin configuration:", flush=True)
-    print(f"  Browser enabled: {browser_enabled}", flush=True)
-    print(f"  Web enabled: {web_enabled}", flush=True)
-
-    # --------------------------------------------------
-    # 4. Register tools
-    # --------------------------------------------------
+    log("[TAUT MCP] Plugin configuration:")
+    log(f"  Browser enabled: {browser_enabled}")
+    log(f"  Web enabled: {web_enabled}")
 
     browser_companion = None
 
     try:
 
-        # File tools
-        print("[TAUT MCP] Registering file tools...", flush=True)
+        # 4. Register file tools
+
+        log("[TAUT MCP] Registering file tools...")
 
         register_file_tools(
             server,
@@ -112,38 +109,35 @@ async def lifespan(server: FastMCP):
             selected_files,
         )
 
-        print("[TAUT MCP] File tools registered", flush=True)
+        log("[TAUT MCP] File tools registered")
 
-        # GitHub tools
-        print("[TAUT MCP] Registering GitHub tools...", flush=True)
+        # 5. Register GitHub tools
+
+        log("[TAUT MCP] Registering GitHub tools...")
 
         register_github_tools(
             server,
             workspace_root,
         )
 
-        print("[TAUT MCP] GitHub tools registered", flush=True)
+        log("[TAUT MCP] GitHub tools registered")
 
-        # Web tools
+        # 6. Register Web tools
+
         if web_enabled:
 
-            print("[TAUT MCP] Registering Web tools...", flush=True)
+            log("[TAUT MCP] Registering Web tools...")
 
             register_web_tools(server)
 
-            print(
-                "[TAUT MCP] Web tools registered successfully",
-                flush=True,
-            )
+            log("[TAUT MCP] Web tools registered successfully")
 
         else:
 
-            print(
-                "[TAUT MCP] Web tools are disabled",
-                flush=True,
-            )
+            log("[TAUT MCP] Web tools are disabled")
 
-        # Browser tools
+        # 7. Register Browser tools
+
         if browser_enabled:
 
             if not preview_url:
@@ -151,10 +145,7 @@ async def lifespan(server: FastMCP):
                     "TAUT_BROWSER_PREVIEW_URL is required for browser tools"
                 )
 
-            print(
-                "[TAUT MCP] Starting browser companion...",
-                flush=True,
-            )
+            log("[TAUT MCP] Starting browser companion...")
 
             browser_companion = await BrowserCompanion.start(
                 preview_url
@@ -165,39 +156,19 @@ async def lifespan(server: FastMCP):
                 browser_companion,
             )
 
-            print(
-                "[TAUT MCP] Browser tools registered",
-                flush=True,
-            )
+            log("[TAUT MCP] Browser tools registered")
 
-        # Start server
-        print(
-            "[TAUT MCP] MCP server ready",
-            flush=True,
-        )
+        log("[TAUT MCP] MCP server ready")
 
         yield
 
     finally:
 
         if browser_companion is not None:
-
-            print(
-                "[TAUT MCP] Closing browser companion...",
-                flush=True,
-            )
-
             await browser_companion.close()
 
-        print(
-            "[TAUT MCP] MCP server shutting down",
-            flush=True,
-        )
+        log("[TAUT MCP] MCP server shutting down")
 
-
-# --------------------------------------------------
-# MCP server
-# --------------------------------------------------
 
 mcp = FastMCP(
     "TAUT Local Workspace MCP",
@@ -206,9 +177,7 @@ mcp = FastMCP(
 
 
 def main():
-
-    print("[TAUT MCP] Initializing stdio transport...", flush=True)
-
+    log("[TAUT MCP] Initializing stdio transport...")
     mcp.run(transport="stdio")
 
 
