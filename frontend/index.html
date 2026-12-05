@@ -96,6 +96,9 @@
                     <div class="window-tab" id="tab-agent-files" onclick="switch_tab('agent-files', 'agentWindow')">
                         <span>Files</span>
                     </div>
+                    <div class="window-tab" id="tab-agent-github" onclick="switch_tab('agent-github', 'agentWindow')">
+                        <span>GitHub</span>
+                    </div>
                 </div>
 
                 <div class="tab-panel active" id="panel-agent-chat">
@@ -125,6 +128,10 @@
                                 onclick="resumeAgentPlan()"
                                 hidden
                             >Resume saved plan</button>
+                            <button type="button" id="agent-plan-button" onclick="planAgent()">Plan tasks</button>
+                            <button type="button" id="agent-stop-button" onclick="stopAgent()" hidden>
+                                Stop agent
+                            </button>
                         </div>
                         <textarea class="chat-input" id="agent-user" placeholder="Enter your prompt"></textarea>
                         <select class="effort-select" id="agent-effort">
@@ -133,11 +140,7 @@
                             <option value="high">HIGH</option>
                             <option value="max">MAX</option>
                         </select>
-                        <button type="button" id="agent-plan-button" onclick="planAgent()">Plan tasks</button>
                         <button type="button" id="agent-send-button" onclick="sendAgent()">Send</button>
-                        <button type="button" id="agent-stop-button" onclick="stopAgent()" hidden>
-                            Stop agent
-                        </button>
                     </form>
                 </div>
 
@@ -168,6 +171,39 @@
                         <section class="agent-file-preview" aria-live="polite">
                             <h3 id="agent-file-preview-title">File preview</h3>
                             <div id="agent-file-preview-content">Select a file to preview it.</div>
+                        </section>
+                    </div>
+                </div>
+
+                <div class="tab-panel" id="panel-agent-github">
+                    <div class="window-body">
+                        <section class="agent-github-panel" id="agent-github-panel" aria-live="polite">
+                            <h3>GitHub repository</h3>
+                            <p>Connect a GitHub repository so the agent can load its files, work on them, and push finished changes back as a commit.</p>
+                            <p id="agent-github-status">Loading connection status...</p>
+                            <form class="agent-github-connect" id="agent-github-connect-form" onsubmit="return false" hidden>
+                                <label>Repository <span class="agent-github-hint">owner/name</span>
+                                    <input type="text" id="agent-github-repo" placeholder="octocat/Hello-World" autocomplete="off" />
+                                </label>
+                                <label>Branch <span class="agent-github-hint">optional; default branch used if empty</span>
+                                    <input type="text" id="agent-github-branch" placeholder="main" autocomplete="off" />
+                                </label>
+                                <label>Access token <span class="agent-github-hint">optional if signed in with repo access</span>
+                                    <input type="password" id="agent-github-token" placeholder="Personal access token with repo scope" autocomplete="off" />
+                                </label>
+                                <button type="button" id="agent-github-connect" onclick="connectAgentGithub()">Connect and load files</button>
+                            </form>
+                            <div class="agent-github-connected" id="agent-github-connected" hidden>
+                                <p id="agent-github-repo-line"></p>
+                                <p id="agent-github-sync-line"></p>
+                                <div class="agent-github-actions">
+                                    <button type="button" id="agent-github-pull" onclick="pullAgentGithub()">Pull repo files</button>
+                                    <input type="text" id="agent-github-commit-message" placeholder="Commit message" autocomplete="off" />
+                                    <button type="button" id="agent-github-push" onclick="pushAgentGithub()">Push changes</button>
+                                    <button type="button" id="agent-github-disconnect" onclick="disconnectAgentGithub()">Disconnect</button>
+                                </div>
+                                <p id="agent-github-result" role="status" aria-live="polite"></p>
+                            </div>
                         </section>
                     </div>
                 </div>
@@ -204,6 +240,8 @@
         const agent_state_pollers = new Map();
         const agent_selected_files = new Map();
         const agent_tool_activity = new Map();
+        const agent_github = new Map();
+        const agent_github_busy = new Set();
         let chat_streaming = false;
 
         function setAgentRunning(agent_id, running)
@@ -218,6 +256,7 @@
                 document.querySelectorAll("#agent-todos .agent-task-run").forEach(button => {
                     button.disabled = running;
                 });
+                setAgentGithubBusy(agent_id, agent_github_busy.has(agent_id));
             }
         }
 
@@ -565,6 +604,7 @@
             current_agent_id = agent_id;
             resetAgentContext();
             renderAgentToolActivity(agent_id);
+            renderAgentGithub(agent_id);
             current_chat_id = null;
             document.getElementById("chromeWindow").style.display = "none";
             document.getElementById("agentWindow").style.display = "flex";
@@ -633,6 +673,8 @@
             document.getElementById("agent-preview-status").textContent =
                 state.preview ? `Preview running on port ${state.preview.port}` : "";
             setAgentPreview(state.preview);
+            agent_github.set(agent_id, state.github || null);
+            renderAgentGithub(agent_id);
             if (state.preview) {
                 switch_tab("agent-browser", "agentWindow");
             }
@@ -1059,6 +1101,231 @@
                 }
             } finally {
                 stop_button.disabled = false;
+            }
+        }
+
+        function renderAgentGithub(agent_id)
+        {
+            const connection = agent_github.get(agent_id) || null;
+            const status = document.getElementById("agent-github-status");
+            const form = document.getElementById("agent-github-connect-form");
+            const connected = document.getElementById("agent-github-connected");
+            if (!form || !connected) return;
+            if (!connection || !connection.repo) {
+                status.textContent = "No GitHub repository is connected.";
+                form.hidden = false;
+                connected.hidden = true;
+                return;
+            }
+            status.textContent = "A GitHub repository is connected to this agent.";
+            form.hidden = true;
+            connected.hidden = false;
+            const repo_line = document.getElementById("agent-github-repo-line");
+            repo_line.replaceChildren();
+            const link = document.createElement("a");
+            link.href = `https://github.com/${connection.repo}`;
+            link.target = "_blank";
+            link.rel = "noopener";
+            link.textContent = connection.repo;
+            repo_line.append("Repository: ", link, ` — branch ${connection.branch}`);
+            const pull = connection.last_pull;
+            const push = connection.last_push;
+            const parts = [];
+            if (pull && pull.file_count != null) {
+                parts.push(
+                    `Pulled ${pull.file_count} files at commit ` +
+                    `${(pull.commit_sha || "").slice(0, 8)}`
+                );
+            } else {
+                parts.push("Repository files have not been pulled yet.");
+            }
+            if (push && push.pushed_at) {
+                parts.push(`Last push ${new Date(push.pushed_at).toLocaleString()}`);
+            }
+            document.getElementById("agent-github-sync-line").textContent = parts.join(" · ");
+        }
+
+        function setAgentGithubBusy(agent_id, busy)
+        {
+            if (busy) agent_github_busy.add(agent_id);
+            else agent_github_busy.delete(agent_id);
+            if (current_agent_id !== agent_id) return;
+            const disabled =
+                agent_running.get(agent_id) === true || agent_github_busy.has(agent_id);
+            for (const element_id of [
+                "agent-github-connect",
+                "agent-github-pull",
+                "agent-github-push",
+                "agent-github-disconnect",
+            ]) {
+                const button = document.getElementById(element_id);
+                if (button) button.disabled = disabled;
+            }
+        }
+
+        async function handleGithubResponse(response, fallback)
+        {
+            if (!response.ok) throw new Error(await getErrorMessage(response, fallback));
+            return response.json();
+        }
+
+        async function connectAgentGithub()
+        {
+            const agent_id = current_agent_id;
+            if (!agent_id) return;
+            const repo = document.getElementById("agent-github-repo").value.trim();
+            const branch = document.getElementById("agent-github-branch").value.trim();
+            const token = document.getElementById("agent-github-token").value.trim();
+            if (!repo) {
+                showAgentError("Enter a repository like owner/name");
+                return;
+            }
+            setAgentGithubBusy(agent_id, true);
+            const result = document.getElementById("agent-github-result");
+            result.textContent = "Connecting and loading repository files...";
+            try {
+                const data = await handleGithubResponse(
+                    await fetch(`/api/agents/${encodeURIComponent(agent_id)}/github/connect`, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                            repo,
+                            branch: branch || null,
+                            token: token || null,
+                        }),
+                    }),
+                    "Could not connect the GitHub repository"
+                );
+                agent_github.set(agent_id, data.connection || null);
+                agent_files.set(agent_id, data.files || []);
+                renderAgentGithub(agent_id);
+                render_agent_files(
+                    data.files || [],
+                    agent_selected_files.get(agent_id) || []
+                );
+                const pull = data.pull || {};
+                result.textContent =
+                    `Loaded ${pull.file_count ?? 0} files from ${pull.repo || repo} ` +
+                    `at commit ${(pull.commit_sha || "").slice(0, 8)}.`;
+            } catch (error) {
+                showAgentError(error);
+                result.textContent = "";
+            } finally {
+                setAgentGithubBusy(agent_id, false);
+            }
+        }
+
+        async function pullAgentGithub()
+        {
+            const agent_id = current_agent_id;
+            if (!agent_id) return;
+            setAgentGithubBusy(agent_id, true);
+            const result = document.getElementById("agent-github-result");
+            result.textContent = "Pulling repository files...";
+            try {
+                const data = await handleGithubResponse(
+                    await fetch(
+                        `/api/agents/${encodeURIComponent(agent_id)}/github/pull`,
+                        { method: "POST" }
+                    ),
+                    "Could not pull repository files"
+                );
+                agent_github.set(agent_id, data.connection || null);
+                agent_files.set(agent_id, data.files || []);
+                renderAgentGithub(agent_id);
+                render_agent_files(
+                    data.files || [],
+                    agent_selected_files.get(agent_id) || []
+                );
+                const pull = data.pull || {};
+                result.textContent =
+                    `Loaded ${pull.file_count ?? 0} files from ${pull.repo || ""} ` +
+                    `at commit ${(pull.commit_sha || "").slice(0, 8)}.`;
+            } catch (error) {
+                showAgentError(error);
+                result.textContent = "";
+            } finally {
+                setAgentGithubBusy(agent_id, false);
+            }
+        }
+
+        async function pushAgentGithub()
+        {
+            const agent_id = current_agent_id;
+            if (!agent_id) return;
+            const commit_message = document
+                .getElementById("agent-github-commit-message")
+                .value.trim();
+            if (!commit_message) {
+                showAgentError("Enter a commit message before pushing");
+                return;
+            }
+            setAgentGithubBusy(agent_id, true);
+            const result = document.getElementById("agent-github-result");
+            result.textContent = "Pushing workspace changes...";
+            try {
+                const data = await handleGithubResponse(
+                    await fetch(
+                        `/api/agents/${encodeURIComponent(agent_id)}/github/push`,
+                        {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ commit_message }),
+                        }
+                    ),
+                    "Could not push workspace changes"
+                );
+                agent_github.set(agent_id, data.connection || null);
+                agent_files.set(agent_id, data.files || []);
+                renderAgentGithub(agent_id);
+                render_agent_files(
+                    data.files || [],
+                    agent_selected_files.get(agent_id) || []
+                );
+                const push = data.push || {};
+                if (push.committed && push.commit) {
+                    result.replaceChildren("Pushed commit ");
+                    const link = document.createElement("a");
+                    link.href = push.commit.url;
+                    link.target = "_blank";
+                    link.rel = "noopener";
+                    link.textContent = push.commit.sha.slice(0, 10);
+                    result.append(link, " to GitHub.");
+                    document.getElementById("agent-github-commit-message").value = "";
+                } else {
+                    result.textContent =
+                        push.reason ||
+                        "Nothing to push; the workspace matches the repository.";
+                }
+            } catch (error) {
+                showAgentError(error);
+                result.textContent = "";
+            } finally {
+                setAgentGithubBusy(agent_id, false);
+            }
+        }
+
+        async function disconnectAgentGithub()
+        {
+            const agent_id = current_agent_id;
+            if (!agent_id) return;
+            setAgentGithubBusy(agent_id, true);
+            try {
+                await handleGithubResponse(
+                    await fetch(
+                        `/api/agents/${encodeURIComponent(agent_id)}/github/disconnect`,
+                        { method: "POST" }
+                    ),
+                    "Could not disconnect the GitHub repository"
+                );
+                agent_github.set(agent_id, null);
+                renderAgentGithub(agent_id);
+                document.getElementById("agent-github-token").value = "";
+                document.getElementById("agent-github-result").textContent = "";
+            } catch (error) {
+                showAgentError(error);
+            } finally {
+                setAgentGithubBusy(agent_id, false);
             }
         }
 
@@ -1591,7 +1858,7 @@
                     continue;
                 }
                 const content = document.createElement("p");
-                content.classList.add("chat-message", `${message.role}-message`);
+                content.classList.add("chat-message", `${message.role}-message");
                 content.textContent = message.content;
                 chat_messages.append(content);
             }
