@@ -9,6 +9,7 @@ from mcp.server.fastmcp import FastMCP
 from taut_mcp.server.tools.browser import BrowserCompanion, register_browser_tools
 from taut_mcp.server.tools.files import register_file_tools
 from taut_mcp.server.tools.github import register_github_tools
+from taut_mcp.server.tools.web import register_web_tools
 
 
 @asynccontextmanager
@@ -42,11 +43,14 @@ async def lifespan(server: FastMCP):
 
     browser_enabled = os.getenv("TAUT_BROWSER_ENABLED", "false").lower() == "true"
     preview_url = os.getenv("TAUT_BROWSER_PREVIEW_URL", "")
+    web_enabled = os.getenv("TAUT_WEB_ENABLED", "false").lower() == "true"
 
     browser_companion = None
     try:
         register_file_tools(server, workspace_root, selected_files)
         register_github_tools(server, workspace_root)
+        if web_enabled:
+            register_web_tools(server)
         if browser_enabled:
             if not preview_url:
                 raise RuntimeError(
