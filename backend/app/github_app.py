@@ -2,13 +2,12 @@
 
 TAUT agents get their capabilities through plugins instead of hardcoded
 panels: the agent window offers a "+ plugin" picker, and the backend
-advertises the available plugins through ``GET /api/plugins``. The first
-plugin is the GitHub repository integration, authorized through the
-EntropyApp-agent GitHub App OAuth web flow.
+advertises the available plugins through ``GET /api/plugins``.
 
-This module intentionally has no TAUT dependencies (only httpx and the
-standard library) so it stays unit-testable without Supabase or the LLM
-client.
+The first plugin is the GitHub repository integration, authorized through
+the EntropyApp-agent GitHub App OAuth web flow. This module intentionally
+has no TAUT dependencies (only httpx and the standard library) so it stays
+unit-testable without Supabase or the LLM client.
 """
 
 import os
@@ -35,55 +34,55 @@ class GithubAppError(RuntimeError):
 
 def github_app_client_id() -> str:
     """Client ID for the EntropyApp-agent GitHub App."""
-
-    return os.getenv("github_app_client_id") or GITHUB_APP_CLIENT_ID_DEFAULT
+    return (
+        os.getenv("github_app_client_id")
+        or os.getenv("GITHUB_APP_CLIENT_ID")
+        or GITHUB_APP_CLIENT_ID_DEFAULT
+    )
 
 
 def github_app_client_secret() -> str | None:
     """Client secret for the GitHub App; falls back to the classic app."""
-
-    return os.getenv("github_app_client_secret") or os.getenv("github_secret")
-
-
-def github_app_redirect_uri_config() -> str | None:
-    """Explicitly configured redirect URI (environment only), if any."""
-
-    return os.getenv("github_app_redirect_uri")
+    return (
+        os.getenv("github_app_client_secret")
+        or os.getenv("GITHUB_APP_CLIENT_SECRET")
+        or os.getenv("github_secret")
+        or os.getenv("GITHUB_SECRET")
+    )
 
 
 def github_app_redirect_uri() -> str:
     """Registered user-authorization callback for the GitHub App."""
-
-    return github_app_redirect_uri_config() or GITHUB_APP_REDIRECT_URI_DEFAULT
+    return (
+        os.getenv("github_app_redirect_uri")
+        or os.getenv("GITHUB_APP_REDIRECT_URI")
+        or GITHUB_APP_REDIRECT_URI_DEFAULT
+    )
 
 
 def generate_state() -> str:
     """Random OAuth state value used to link callback to the session."""
-
     return secrets.token_urlsafe(24)
 
 
-def authorize_url(state: str, redirect_uri: str | None = None) -> str:
-    """Full GitHub App user authorization URL for the web flow.
-
-    ``redirect_uri`` optionally overrides the configured callback, e.g. the
-    origin of the incoming HTTP request (local development and production
-    need different, individually registered callback URLs).
-    """
-
-    return GITHUB_AUTHORIZE_URL + "?" + urlencode(
-        {
-            "client_id": github_app_client_id(),
-            "redirect_uri": redirect_uri or github_app_redirect_uri(),
-            "scope": GITHUB_APP_SCOPE,
-            "state": state,
-        }
+def authorize_url(state: str) -> str:
+    """Full GitHub App user authorization URL for the web flow."""
+    return (
+        GITHUB_AUTHORIZE_URL
+        + "?"
+        + urlencode(
+            {
+                "client_id": github_app_client_id(),
+                "redirect_uri": github_app_redirect_uri(),
+                "scope": GITHUB_APP_SCOPE,
+                "state": state,
+            }
+        )
     )
 
 
 def plugin_catalog() -> list[dict]:
     """Plugins advertised to the agent window "+ plugin" picker."""
-
     return [
         {
             "id": "github",
@@ -111,7 +110,6 @@ def token_session_fields(token_data: dict, issued_at: float | None = None) -> di
     GitHub App user access tokens expire (typically after 8 hours) and come
     with a refresh token, unlike classic OAuth app tokens.
     """
-
     access_token = token_data.get("access_token") or ""
     issued = issued_at if issued_at is not None else time.time()
     fields: dict[str, object] = {"github_token": access_token}
@@ -130,20 +128,14 @@ def token_expired(
     margin: float = 300.0,
 ) -> bool:
     """Whether a token expiry timestamp is within its refresh margin."""
-
     if not isinstance(expires_at, (int, float)) or expires_at <= 0:
         return False
     now = now if now is not None else time.time()
     return now >= float(expires_at) - margin
 
 
-async def exchange_code(code: str, redirect_uri: str | None = None) -> dict:
-    """Exchange a GitHub App authorization code for a user token.
-
-    ``redirect_uri`` must be the same value that was sent in the authorize
-    request; GitHub rejects the code exchange when the two differ.
-    """
-
+async def exchange_code(code: str) -> dict:
+    """Exchange a GitHub App authorization code for a user token."""
     client_secret = github_app_client_secret()
     if not client_secret:
         raise GithubAppError(
@@ -159,11 +151,16 @@ async def exchange_code(code: str, redirect_uri: str | None = None) -> dict:
                 "client_id": github_app_client_id(),
                 "client_secret": client_secret,
                 "code": code,
-                "redirect_uri": redirect_uri or github_app_redirect_uri(),
+                "redirect_uri": github_app_redirect_uri(),
             },
         )
     token_data = _json_or_error(response)
     if not token_data.get("access_token"):
+        detail = token_data.get("error_description") or token_data.get("error")
+        if detail:
+            raise GithubAppError(
+                f"GitHub App sign-in could not be completed: {detail}"
+            )
         raise GithubAppError(
             "GitHub App sign-in could not be completed; the code may be "
             "expired or the client secret mismatched"
@@ -173,7 +170,6 @@ async def exchange_code(code: str, redirect_uri: str | None = None) -> dict:
 
 async def refresh_access_token(refresh_token: str) -> dict:
     """Refresh an expired GitHub App user access token."""
-
     client_secret = github_app_client_secret()
     if not client_secret:
         raise GithubAppError(
@@ -193,6 +189,11 @@ async def refresh_access_token(refresh_token: str) -> dict:
         )
     token_data = _json_or_error(response)
     if not token_data.get("access_token"):
+        detail = token_data.get("error_description") or token_data.get("error")
+        if detail:
+            raise GithubAppError(
+                f"The GitHub App session could not be refreshed: {detail}"
+            )
         raise GithubAppError(
             "The GitHub App session could not be refreshed; sign in again"
         )
@@ -201,7 +202,6 @@ async def refresh_access_token(refresh_token: str) -> dict:
 
 async def fetch_user_identity(access_token: str) -> dict:
     """Load the login and a verified email for a GitHub App user token."""
-
     headers = {
         "Authorization": f"Bearer {access_token}",
         "Accept": "application/vnd.github+json",
@@ -214,19 +214,18 @@ async def fetch_user_identity(access_token: str) -> dict:
             emails_response = await client.get(
                 f"{GITHUB_API_BASE}/user/emails", headers=headers
             )
-            emails = _json_or_error(emails_response)
+            emails = _json_or_error(emails_response, allow_list=True)
             email = primary_email(emails) if isinstance(emails, list) else None
-    if not user.get("login") or not email:
-        raise GithubAppError(
-            "GitHub did not return a verified email; reauthorize with the "
-            "user:email scope"
-        )
-    return {"login": user["login"], "email": email}
+        if not user.get("login") or not email:
+            raise GithubAppError(
+                "GitHub did not return a verified email; reauthorize with the "
+                "user:email scope"
+            )
+        return {"login": user["login"], "email": email}
 
 
 def primary_email(entries: list) -> str | None:
     """Pick the primary verified email from the GitHub emails endpoint."""
-
     email_entries = [entry for entry in entries if isinstance(entry, dict)]
     primary = next(
         (
@@ -242,14 +241,17 @@ def primary_email(entries: list) -> str | None:
     )
 
 
-def _json_or_error(response: httpx.Response) -> dict:
+def _json_or_error(
+    response: httpx.Response, *, allow_list: bool = False
+) -> dict | list:
     try:
         payload = response.json()
     except ValueError as exc:
         raise GithubAppError(
             "GitHub returned an unexpected response; try signing in again"
         ) from exc
-    if not isinstance(payload, dict):
+    valid_types = (dict, list) if allow_list else (dict,)
+    if not isinstance(payload, valid_types):
         raise GithubAppError(
             "GitHub returned an unexpected response; try signing in again"
         )
