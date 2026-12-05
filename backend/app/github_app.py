@@ -1,0 +1,241 @@
+"""GitHub App OAuth helpers and the agent plugin catalog.
+
+TAUT agents get their capabilities through plugins instead of hardcoded
+panels: the agent window offers a "+ plugin" picker, and the backend
+advertises the available plugins through ``GET /api/plugins``. The first
+plugin is the GitHub repository integration, authorized through the
+EntropyApp-agent GitHub App OAuth web flow.
+
+This module intentionally has no TAUT dependencies (only httpx and the
+standard library) so it stays unit-testable without Supabase or the LLM
+client.
+"""
+
+import os
+import secrets
+import time
+from urllib.parse import urlencode
+
+import httpx
+
+GITHUB_APP_CLIENT_ID_DEFAULT = "Iv23lig7tEzxDLjmUHKO"
+GITHUB_APP_REDIRECT_URI_DEFAULT = "http://taut.twss.shop/github/app/callback"
+GITHUB_AUTHORIZE_URL = "https://github.com/login/oauth/authorize"
+GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token"
+GITHUB_API_BASE = "https://api.github.com"
+GITHUB_APP_SCOPE = "user:email repo"
+AGENT_ID_PATTERN = r"[A-Za-z0-9_-]{1,128}"
+
+_http_timeout = httpx.Timeout(20.0, connect=10.0)
+
+
+class GithubAppError(RuntimeError):
+    """A GitHub App OAuth failure with a user-facing message."""
+
+
+def github_app_client_id() -> str:
+    """Client ID for the EntropyApp-agent GitHub App."""
+
+    return os.getenv("github_app_client_id") or GITHUB_APP_CLIENT_ID_DEFAULT
+
+
+def github_app_client_secret() -> str | None:
+    """Client secret for the GitHub App; falls back to the classic app."""
+
+    return os.getenv("github_app_client_secret") or os.getenv("github_secret")
+
+
+def github_app_redirect_uri() -> str:
+    """Registered user-authorization callback for the GitHub App."""
+
+    return os.getenv("github_app_redirect_uri") or GITHUB_APP_REDIRECT_URI_DEFAULT
+
+
+def generate_state() -> str:
+    """Random OAuth state value used to link callback to the session."""
+
+    return secrets.token_urlsafe(24)
+
+
+def authorize_url(state: str) -> str:
+    """Full GitHub App user authorization URL for the web flow."""
+
+    return GITHUB_AUTHORIZE_URL + "?" + urlencode(
+        {
+            "client_id": github_app_client_id(),
+            "redirect_uri": github_app_redirect_uri(),
+            "scope": GITHUB_APP_SCOPE,
+            "state": state,
+        }
+    )
+
+
+def plugin_catalog() -> list[dict]:
+    """Plugins advertised to the agent window "+ plugin" picker."""
+
+    return [
+        {
+            "id": "github",
+            "name": "GitHub",
+            "provider": "EntropyApp-agent",
+            "description": (
+                "Connect a GitHub repository so the agent can pull its files, "
+                "work on them, and push verified changes back as one commit."
+            ),
+            "auth": {
+                "kind": "oauth",
+                "provider": "EntropyApp-agent GitHub App",
+                "authorize_path": "/github/app/authorize",
+                "client_id": github_app_client_id(),
+                "scope": GITHUB_APP_SCOPE,
+            },
+            "tools": ["github_status", "github_pull", "github_push"],
+        }
+    ]
+
+
+def token_session_fields(token_data: dict, issued_at: float | None = None) -> dict:
+    """Map a GitHub App token response onto session fields.
+
+    GitHub App user access tokens expire (typically after 8 hours) and come
+    with a refresh token, unlike classic OAuth app tokens.
+    """
+
+    access_token = token_data.get("access_token") or ""
+    issued = issued_at if issued_at is not None else time.time()
+    fields: dict[str, object] = {"github_token": access_token}
+    expires_in = token_data.get("expires_in")
+    if isinstance(expires_in, (int, float)) and expires_in > 0:
+        fields["github_token_expires_at"] = issued + float(expires_in)
+    refresh_token = token_data.get("refresh_token")
+    if refresh_token:
+        fields["github_refresh_token"] = refresh_token
+    return fields
+
+
+def token_expired(
+    expires_at: object,
+    now: float | None = None,
+    margin: float = 300.0,
+) -> bool:
+    """Whether a token expiry timestamp is within its refresh margin."""
+
+    if not isinstance(expires_at, (int, float)) or expires_at <= 0:
+        return False
+    now = now if now is not None else time.time()
+    return now >= float(expires_at) - margin
+
+
+async def exchange_code(code: str) -> dict:
+    """Exchange a GitHub App authorization code for a user token."""
+
+    client_secret = github_app_client_secret()
+    if not client_secret:
+        raise GithubAppError(
+            "The GitHub App client secret is not configured; set the "
+            "github_app_client_secret environment variable to the "
+            "EntropyApp-agent client secret"
+        )
+    async with httpx.AsyncClient(timeout=_http_timeout) as client:
+        response = await client.post(
+            GITHUB_TOKEN_URL,
+            headers={"Accept": "application/json"},
+            data={
+                "client_id": github_app_client_id(),
+                "client_secret": client_secret,
+                "code": code,
+                "redirect_uri": github_app_redirect_uri(),
+            },
+        )
+    token_data = _json_or_error(response)
+    if not token_data.get("access_token"):
+        raise GithubAppError(
+            "GitHub App sign-in could not be completed; the code may be "
+            "expired or the client secret mismatched"
+        )
+    return token_data
+
+
+async def refresh_access_token(refresh_token: str) -> dict:
+    """Refresh an expired GitHub App user access token."""
+
+    client_secret = github_app_client_secret()
+    if not client_secret:
+        raise GithubAppError(
+            "The GitHub App client secret is not configured; set the "
+            "github_app_client_secret environment variable"
+        )
+    async with httpx.AsyncClient(timeout=_http_timeout) as client:
+        response = await client.post(
+            GITHUB_TOKEN_URL,
+            headers={"Accept": "application/json"},
+            data={
+                "client_id": github_app_client_id(),
+                "client_secret": client_secret,
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token,
+            },
+        )
+    token_data = _json_or_error(response)
+    if not token_data.get("access_token"):
+        raise GithubAppError(
+            "The GitHub App session could not be refreshed; sign in again"
+        )
+    return token_data
+
+
+async def fetch_user_identity(access_token: str) -> dict:
+    """Load the login and a verified email for a GitHub App user token."""
+
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "Accept": "application/vnd.github+json",
+    }
+    async with httpx.AsyncClient(timeout=_http_timeout) as client:
+        user_response = await client.get(f"{GITHUB_API_BASE}/user", headers=headers)
+        user = _json_or_error(user_response)
+        email = user.get("email")
+        if not email:
+            emails_response = await client.get(
+                f"{GITHUB_API_BASE}/user/emails", headers=headers
+            )
+            emails = _json_or_error(emails_response)
+            email = primary_email(emails) if isinstance(emails, list) else None
+    if not user.get("login") or not email:
+        raise GithubAppError(
+            "GitHub did not return a verified email; reauthorize with the "
+            "user:email scope"
+        )
+    return {"login": user["login"], "email": email}
+
+
+def primary_email(entries: list) -> str | None:
+    """Pick the primary verified email from the GitHub emails endpoint."""
+
+    email_entries = [entry for entry in entries if isinstance(entry, dict)]
+    primary = next(
+        (
+            entry["email"]
+            for entry in email_entries
+            if entry.get("primary") and entry.get("verified") and entry.get("email")
+        ),
+        None,
+    )
+    return primary or next(
+        (entry["email"] for entry in email_entries if entry.get("email")),
+        None,
+    )
+
+
+def _json_or_error(response: httpx.Response) -> dict:
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise GithubAppError(
+            "GitHub returned an unexpected response; try signing in again"
+        ) from exc
+    if not isinstance(payload, dict):
+        raise GithubAppError(
+            "GitHub returned an unexpected response; try signing in again"
+        )
+    return payload

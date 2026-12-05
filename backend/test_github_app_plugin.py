@@ -1,0 +1,131 @@
+"""Unit tests for the GitHub App OAuth helpers and the plugin catalog.
+
+Only the pure helpers are tested here; network calls to GitHub are exercised
+in real usage, not in these tests.
+"""
+
+import urllib.parse
+
+import pytest
+
+from app.github_app import (
+    AGENT_ID_PATTERN,
+    GITHUB_APP_CLIENT_ID_DEFAULT,
+    GITHUB_APP_REDIRECT_URI_DEFAULT,
+    generate_state,
+    github_app_client_id,
+    github_app_redirect_uri,
+    authorize_url,
+    plugin_catalog,
+    primary_email,
+    token_expired,
+    token_session_fields,
+)
+
+
+def test_client_id_defaults_to_entropyapp_agent(monkeypatch):
+    monkeypatch.delenv("github_app_client_id", raising=False)
+    assert github_app_client_id() == GITHUB_APP_CLIENT_ID_DEFAULT
+    monkeypatch.setenv("github_app_client_id", "Iv23test")
+    assert github_app_client_id() == "Iv23test"
+
+
+def test_redirect_uri_defaults_and_overrides(monkeypatch):
+    monkeypatch.delenv("github_app_redirect_uri", raising=False)
+    assert github_app_redirect_uri() == GITHUB_APP_REDIRECT_URI_DEFAULT
+    monkeypatch.setenv("github_app_redirect_uri", "https://example.com/cb")
+    assert github_app_redirect_uri() == "https://example.com/cb"
+
+
+def test_generate_state_is_unique_and_long():
+    states = {generate_state() for _ in range(50)}
+    assert len(states) == 50
+    assert all(len(state) >= 24 for state in states)
+
+
+def test_authorize_url_carries_oauth_parameters(monkeypatch):
+    monkeypatch.delenv("github_app_client_id", raising=False)
+    monkeypatch.delenv("github_app_redirect_uri", raising=False)
+    url = authorize_url("state-123")
+    assert url.startswith("https://github.com/login/oauth/authorize?")
+    query = dict(urllib.parse.parse_qsl(url.split("?", 1)[1]))
+    assert query["client_id"] == GITHUB_APP_CLIENT_ID_DEFAULT
+    assert query["redirect_uri"] == GITHUB_APP_REDIRECT_URI_DEFAULT
+    assert query["scope"] == "user:email repo"
+    assert query["state"] == "state-123"
+
+
+def test_plugin_catalog_advertises_the_github_app():
+    catalog = plugin_catalog()
+    assert len(catalog) == 1
+    plugin = catalog[0]
+    assert plugin["id"] == "github"
+    assert plugin["provider"] == "EntropyApp-agent"
+    assert plugin["tools"] == ["github_status", "github_pull", "github_push"]
+    auth = plugin["auth"]
+    assert auth["authorize_path"] == "/github/app/authorize"
+    assert auth["client_id"] == github_app_client_id()
+    assert auth["scope"] == "user:email repo"
+
+
+def test_token_session_fields_maps_expiry_and_refresh():
+    issued_at = 1000.0
+    fields = token_session_fields(
+        {
+            "access_token": "ghu_token",
+            "expires_in": 28800,
+            "refresh_token": "ghr_refresh",
+        },
+        issued_at=issued_at,
+    )
+    assert fields == {
+        "github_token": "ghu_token",
+        "github_token_expires_at": issued_at + 28800,
+        "github_refresh_token": "ghr_refresh",
+    }
+
+
+def test_token_session_fields_without_expiry_keeps_token_only():
+    fields = token_session_fields({"access_token": "classic_token"})
+    assert fields == {"github_token": "classic_token"}
+
+
+def test_token_expired_respects_refresh_margin():
+    assert token_expired(1000.0, now=600.0) is False
+    assert token_expired(1000.0, now=701.0) is True
+    assert token_expired(1000.0, now=600.0, margin=0.0) is False
+    assert token_expired(1000.0, now=1001.0, margin=0.0) is True
+
+
+def test_token_expired_ignores_missing_or_invalid_values():
+    assert token_expired(None) is False
+    assert token_expired(0) is False
+    assert token_expired("soon") is False
+
+
+def test_primary_email_prefers_verified_primary():
+    entries = [
+        {"email": "a@example.com", "primary": False, "verified": True},
+        {"email": "b@example.com", "primary": True, "verified": True},
+        {"email": "c@example.com", "primary": True, "verified": False},
+    ]
+    assert primary_email(entries) == "b@example.com"
+
+
+def test_primary_email_falls_back_to_any_email():
+    entries = [
+        {"email": "a@example.com", "primary": True, "verified": False},
+        {"email": "fallback@example.com"},
+    ]
+    assert primary_email(entries) == "a@example.com"
+    assert primary_email([]) is None
+    assert primary_email(["not-a-dict"]) is None
+
+
+def test_agent_id_pattern_matches_safe_ids():
+    import re
+
+    assert re.fullmatch(AGENT_ID_PATTERN, "abc-123_ABC")
+    assert not re.fullmatch(AGENT_ID_PATTERN, "../escape")
+    assert not re.fullmatch(AGENT_ID_PATTERN, "")
+    assert not re.fullmatch(AGENT_ID_PATTERN, "id with spaces")
