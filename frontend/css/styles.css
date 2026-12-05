@@ -798,3 +798,127 @@ main {
 .agent-github-actions button {
     margin-top: 0;
 }
+
+/* Agent plugin picker ("+ plugin" in the agent window tab bar) */
+.plugin-add-wrap {
+    position: relative;
+}
+
+.plugin-add-btn {
+    background: #222;
+    color: #aaa;
+    border: 1px dashed #555;
+    border-radius: 8px 8px 0 0;
+    padding: 8px 12px;
+    font-size: 14px;
+    cursor: pointer;
+}
+
+.plugin-add-btn:hover {
+    background: #282828;
+    color: white;
+}
+
+.plugin-menu {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    z-index: 40;
+    width: 300px;
+    background: #1f1f1f;
+    border: 1px solid #444;
+    border-radius: 8px;
+    padding: 10px;
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.5);
+}
+
+.plugin-menu[hidden] {
+    display: none;
+}
+
+.plugin-menu-title {
+    margin: 0 0 8px;
+    color: #bbb;
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+}
+
+.plugin-menu-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.plugin-menu-item {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    padding: 8px 10px;
+    background: #2a2a2a;
+    border: 1px solid #444;
+    border-radius: 6px;
+    color: white;
+    cursor: pointer;
+    text-align: left;
+}
+
+.plugin-menu-item:hover:not(:disabled) {
+    background: #333;
+}
+
+.plugin-menu-item:disabled {
+    opacity: 0.55;
+    cursor: default;
+}
+
+.plugin-menu-item-title {
+    font-weight: 600;
+}
+
+.plugin-menu-item-provider {
+    color: #9a9a9a;
+    font-size: 12px;
+}
+
+.plugin-menu-item-badge {
+    margin-left: auto;
+    color: #7fd0a0;
+    font-size: 11px;
+}
+
+.plugin-menu-empty {
+    margin: 0;
+    color: #999;
+}
+
+/* Class rules like .window-tab{display:flex} override the hidden attribute,
+   so plugin-driven tabs and rows need an explicit [hidden] rule. */
+.window-tab[hidden],
+.agent-github-oauth[hidden] {
+    display: none;
+}
+
+/* GitHub App OAuth sign-in row in the GitHub plugin panel */
+.agent-github-oauth {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-width: 420px;
+}
+
+.agent-github-oauth-btn {
+    display: inline-block;
+    text-align: center;
+    padding: 8px 12px;
+    background: #2f2f2f;
+    border: 1px solid #444;
+    border-radius: 6px;
+    color: #9dc7ff;
+    text-decoration: none;
+}
+
+.agent-github-oauth-btn:hover {
+    background: #3a3a3a;
+}

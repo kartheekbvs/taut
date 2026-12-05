@@ -1,13 +1,28 @@
 # TAUT agent previews
 
-## GitHub repository plugin
+## Agent plugins and the GitHub repository plugin
 
-Each agent can connect one GitHub repository from the **GitHub** tab. Use
+Agent capabilities are plugins, not hardcoded panels. The agent window's
+**+ plugin** button opens a picker backed by `GET /api/plugins`; plugins are
+added per agent from that menu, and a stored repository connection keeps the
+GitHub tab visible for that agent. The GitHub plugin panel offers
+**Sign in with the EntropyApp-agent GitHub App**, which runs the GitHub App
+OAuth web flow through `GET /github/app/authorize` (optionally
+`?agent=<agent_id>` so the browser returns to that agent afterwards) and
+`GET /github/app/callback`, the redirect URI registered on the app. Set the
+app client secret in `github_app_client_secret` (it falls back to
+`github_secret`); override the client ID with `github_app_client_id` or the
+callback with `github_app_redirect_uri` (defaults: the EntropyApp-agent client
+ID `Iv23lig7tEzxDLjmUHKO` and `http://taut.twss.shop/github/app/callback`).
+GitHub App user tokens expire (typically after 8 hours), so the session
+refreshes them from the stored refresh token when connecting a repository;
+the classic OAuth sign-in (`/api/github`) and personal access tokens remain
+available as fallbacks.
+
+Each agent can connect one GitHub repository from the plugin panel. Use
 `POST /api/agents/{agent_id}/github/connect` with an `owner/name` repository
 (and optionally a branch and a personal access token with `repo` scope), or the
-form in the agent's GitHub tab. Signing in through GitHub now requests the
-`repo` scope, so the session token is used automatically when the pasted token
-is empty; a personal access token remains the fallback. Connecting validates
+form in the agent's GitHub tab. Connecting validates
 repo and branch access, stores the connection with the agent, and immediately
 loads the repository files into the agent workspace.
 
