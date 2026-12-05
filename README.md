@@ -18,11 +18,17 @@ The GitHub plugin panel offers
 **Sign in with the EntropyApp-agent GitHub App**, which runs the GitHub App
 OAuth web flow through `GET /github/app/authorize` (optionally
 `?agent=<agent_id>` so the browser returns to that agent afterwards) and
-`GET /github/app/callback`, the redirect URI registered on the app. Set the
-app client secret in `github_app_client_secret` (it falls back to
-`github_secret`); override the client ID with `github_app_client_id` or the
-callback with `github_app_redirect_uri` (defaults: the EntropyApp-agent client
-ID `Iv23lig7tEzxDLjmUHKO` and `http://taut.twss.shop/github/app/callback`).
+`GET /github/app/callback`. Set the app client secret in
+`github_app_client_secret` (it falls back to `github_secret`); override the
+client ID with `github_app_client_id`. The redirect URI sent to GitHub is
+derived from the origin of each request (`x-forwarded-proto` and `Host`
+headers, so a proxy at https://taut.twss.shop produces
+`https://taut.twss.shop/github/app/callback` and local development produces
+`http://localhost:8000/github/app/callback`); pin it with
+`github_app_redirect_uri` when the proxy does not forward those headers.
+GitHub only accepts redirect URIs registered on the App, so every origin
+users sign in from must be listed in the GitHub App settings (GitHub Apps
+allow up to ten callback URLs).
 GitHub App user tokens expire (typically after 8 hours), so the session
 refreshes them from the stored refresh token when connecting a repository;
 the classic OAuth sign-in (`/api/github`) and personal access tokens remain
@@ -38,6 +44,23 @@ a repository from the install page (`install_url`; slug override
 `github_app_slug`), then refresh. Connecting a repository the App cannot
 reach fails with a 400 that points at the install page, and the App needs
 the repository Contents read & write permission for `github_push`.
+
+After someone installs the App, GitHub redirects the browser to the App's
+registered setup/callback URL with `installation_id` and `setup_action` (and
+no OAuth state, because that flow starts on github.com). The callback
+remembers the installation and then either returns an already signed-in
+user to their agent page or restarts the state-based sign-in at
+`/github/app/authorize`, so installing the App never dead-ends in a
+"state mismatch" error. The stateless `code` that GitHub may append to
+that redirect is deliberately not exchanged, which keeps login CSRF out.
+
+**Deploying behind a domain (for example https://taut.twss.shop):** in the
+GitHub App settings (GitHub → Settings → Developer settings → GitHub Apps
+→ EntropyApp-agent) add `https://taut.twss.shop/github/app/callback` to the
+callback URLs — leave `http://localhost:8000/github/app/callback` listed
+too if you also develop locally — and set the setup URL to
+`https://taut.twss.shop/github/app/callback` so the post-install redirect
+lands back in the app instead of on localhost.
 
 Each agent can connect one GitHub repository from the plugin panel. Use
 `POST /api/agents/{agent_id}/github/connect` with an `owner/name` repository

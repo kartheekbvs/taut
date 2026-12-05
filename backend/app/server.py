@@ -826,20 +826,55 @@ async def github_app_authorize(request: Request, agent: str | None = None):
     return RedirectResponse(github_app.authorize_url(state, redirect_uri))
 
 
+def _github_app_agent_from_return(return_url: object) -> str | None:
+    """Agent id from a stored '/agent/{id}' return path, if any."""
+    if not isinstance(return_url, str):
+        return None
+    match = re.fullmatch(r"/agent/([A-Za-z0-9_-]{1,128})", return_url)
+    return match.group(1) if match else None
+
+
 @app.get("/github/app/callback")
 async def github_app_callback(
     request: Request,
     code: str = "",
     state: str = "",
     installation_id: str | None = None,
+    setup_action: str | None = None,
 ):
     expected_state = request.session.pop("github_app_state", None)
-    if not code:
+    if not code and not installation_id:
         raise HTTPException(
             status_code=400,
             detail="GitHub App sign-in was missing the authorization code",
         )
     if not expected_state or expected_state != state:
+        # GitHub redirects here right after the App is installed or updated.
+        # That redirect starts on github.com, so it carries no OAuth state
+        # (and any stateless "code" cannot be trusted for sign-in). Remember
+        # the installation and finish the sign-in instead of failing it.
+        if installation_id and setup_action:
+            request.session["github_installation_id"] = installation_id
+            if (
+                request.session.get("github_auth") == "github_app"
+                and request.session.get("github_token")
+            ):
+                # Already signed in through the App: the fresh installation
+                # just widens repository access, so go straight back in.
+                destination = (
+                    request.session.pop("github_app_return", None) or "/"
+                )
+                return RedirectResponse(destination)
+            # Not signed in yet: run the state-based user-token flow, keeping
+            # the agent page the sign-in started from when it is known.
+            agent = _github_app_agent_from_return(
+                request.session.get("github_app_return")
+            )
+            if not agent:
+                request.session.pop("github_app_return", None)
+            return RedirectResponse(
+                "/github/app/authorize" + (f"?agent={agent}" if agent else "")
+            )
         raise HTTPException(
             status_code=400,
             detail="GitHub App sign-in state mismatch; start the sign-in again",
