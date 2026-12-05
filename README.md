@@ -1,5 +1,38 @@
 # TAUT agent previews
 
+## GitHub repository plugin
+
+Each agent can connect one GitHub repository from the **GitHub** tab. Use
+`POST /api/agents/{agent_id}/github/connect` with an `owner/name` repository
+(and optionally a branch and a personal access token with `repo` scope), or the
+form in the agent's GitHub tab. Signing in through GitHub now requests the
+`repo` scope, so the session token is used automatically when the pasted token
+is empty; a personal access token remains the fallback. Connecting validates
+repo and branch access, stores the connection with the agent, and immediately
+loads the repository files into the agent workspace.
+
+The agent then works on those files with the normal MCP file tools, and three
+GitHub tools are added to the harness: `github_status` (connection and last
+sync summary), `github_pull` (download the repository tarball into the
+workspace; `replace` clears the workspace first, `merge` overlays), and
+`github_push` with a commit message, which commits modified, new, and deleted
+files to the connected branch as one commit through the GitHub Git Data API.
+`GET /api/agents/{agent_id}/github` reports the connection, and
+`POST /api/agents/{agent_id}/github/pull` plus
+`POST /api/agents/{agent_id}/github/push` with `commit_message` run the same
+operations from the UI. `POST /api/agents/{agent_id}/github/disconnect`
+removes the connection. A pull records the synced commit in
+`.taut/github-sync.json` inside the workspace; a push refuses to run if the
+remote branch moved after the last pull, so repository history is never
+overwritten silently. Repository archives and pushes are size- and
+file-count-bounded, and tool output stays capped so repository contents never
+consume the agent context budget.
+
+The access token is stored in the agent's saved state (Supabase `taut_projects`),
+never returned by status endpoints, never exposed to the model, and redacted
+from MCP stderr logs. Rotate or revoke it if it leaks, or disconnect the
+repository to delete it.
+
 Agent runs use **MED** reasoning by default. The selected effort is passed to both
 planning and implementation, whose system instructions require completing the
 requested work and reporting only verified results.
