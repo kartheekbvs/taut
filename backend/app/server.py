@@ -821,6 +821,14 @@ def load_agents(request: Request):
             })
     return {"agent_data": agent_data}
 
+@app.get("/api/agent_name")
+def get_agent_name(request: Request):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    # Return the configured LLM model name (plain text, not a selector).
+    return {"agent_name": llm.model or "unknown"}
+
 @app.get("/api/agents/{agent_id}/github")
 async def get_agent_github(agent_id: str, request: Request):
     email = request.session.get("email")
