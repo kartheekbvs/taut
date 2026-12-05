@@ -131,6 +131,7 @@
                             onclick="resumeAgentPlan()"
                             hidden
                         >Resume saved plan</button>
+                        <p id="model-name"></p>
                         <button type="button" id="agent-send-button" onclick="sendAgent()">Send</button>
                         <button type="button" id="agent-stop-button" onclick="stopAgent()" hidden>
                             Stop agent
@@ -1685,7 +1686,15 @@
                 closeAgent(null, false);
             }
         });
-  
+        async function agent_name()
+        {
+            const p = document.getElementById("model-name");
+            const data = await fetch("/api/agent_name", {
+                "method" : "get"
+            });
+            const result= await data.json();
+            p.textContent = "result.agent_name"
+        }
         init().catch(console.error);
 
     </script>

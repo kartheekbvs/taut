@@ -809,3 +809,7 @@ def load_agents(request: Request):
                 "agent_name": row.get("title") or "Agent",
             })
     return {"agent_data": agent_data}
+@app.get("/api/agent_name")
+def get_agent_name():
+    model = llm.model
+    return {"agent_name" : model}
