@@ -15,11 +15,13 @@ import asyncio
 import json
 import logging
 import mimetypes
+import re
 import secrets
 from typing import Literal
 
 from agents.manager import AgentManager, AgentWorkflowError, PreviewUnavailableError
 from agents.storage import WorkspaceStorageError
+from app.github_app import github_app
 from mcp.shared.exceptions import McpError
 from openai import APIError
 load_dotenv()
@@ -682,6 +684,81 @@ async def github_callback(code: str, request: Request):
     request.session["github_token"] = access_token
 
     return RedirectResponse("/")
+
+@app.get("/api/plugins")
+def list_plugins():
+    return {"plugins": github_app.plugin_catalog()}
+
+@app.get("/github/app/authorize")
+async def github_app_authorize(request: Request, agent: str | None = None):
+    state = github_app.generate_state()
+    request.session["github_app_state"] = state
+    if agent and re.fullmatch(github_app.AGENT_ID_PATTERN, agent):
+        request.session["github_app_return"] = f"/agent/{agent}"
+    else:
+        request.session.pop("github_app_return", None)
+    return RedirectResponse(github_app.authorize_url(state))
+
+
+@app.get("/github/app/callback")
+async def github_app_callback(
+    request: Request,
+    code: str = "",
+    state: str = "",
+    installation_id: str | None = None,
+):
+    expected_state = request.session.pop("github_app_state", None)
+    if not code:
+        raise HTTPException(
+            status_code=400,
+            detail="GitHub App sign-in was missing the authorization code",
+        )
+    if not expected_state or expected_state != state:
+        raise HTTPException(
+            status_code=400,
+            detail="GitHub App sign-in state mismatch; start the sign-in again",
+        )
+    try:
+        token_data = await github_app.exchange_code(code)
+        identity = await github_app.fetch_user_identity(token_data["access_token"])
+    except github_app.GithubAppError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except httpx.TimeoutException as exc:
+        raise HTTPException(
+            status_code=504,
+            detail="GitHub request timed out. Check your internet connection and try again.",
+        ) from exc
+
+    request.session["email"] = identity["email"]
+    request.session["user"] = identity["login"]
+    for field, value in github_app.token_session_fields(token_data).items():
+        request.session[field] = value
+    request.session["github_auth"] = "github_app"
+    if installation_id:
+        request.session["github_installation_id"] = installation_id
+    destination = request.session.pop("github_app_return", None) or "/"
+    return RedirectResponse(destination)
+
+
+async def session_github_token(request: Request) -> str | None:
+    """Session GitHub token, refreshed through the GitHub App when expired."""
+
+    token = request.session.get("github_token")
+    if not token or not github_app.token_expired(
+        request.session.get("github_token_expires_at")
+    ):
+        return token
+    refresh_token = request.session.get("github_refresh_token")
+    if not refresh_token:
+        return token
+    try:
+        token_data = await github_app.refresh_access_token(refresh_token)
+    except (github_app.GithubAppError, httpx.TimeoutException):
+        return token
+    for field, value in github_app.token_session_fields(token_data).items():
+        request.session[field] = value
+    return token_data["access_token"]
+
 @app.get("/api/me")
 def get_username(request: Request):
     email = request.session.get("email")
@@ -844,7 +921,7 @@ async def connect_agent_github(agent_id: str, req: AgentGithubConnectRequest, re
     email = request.session.get("email")
     if not email:
         raise HTTPException(status_code=401, detail="Not authenticated")
-    token = req.token or request.session.get("github_token")
+    token = req.token or await session_github_token(request)
     if not token:
         raise HTTPException(
             status_code=400,
