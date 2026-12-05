@@ -511,6 +511,7 @@ class AgentPreviewTests(unittest.IsolatedAsyncioTestCase):
             _effort,
             previous_outputs,
             *_args,
+            **_kwargs,
         ):
             executions.append({
                 "task_id": task["id"],

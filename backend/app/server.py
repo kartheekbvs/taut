@@ -21,7 +21,7 @@ from typing import Literal
 
 from agents.manager import AgentManager, AgentWorkflowError, PreviewUnavailableError
 from agents.storage import WorkspaceStorageError
-from app.github_app import github_app
+from app import github_app
 from mcp.shared.exceptions import McpError
 from openai import APIError
 load_dotenv()
