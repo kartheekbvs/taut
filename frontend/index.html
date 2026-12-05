@@ -103,6 +103,10 @@
                         <span>GitHub</span>
                         <button class="close-btn" onclick="removeAgentPlugin(event, 'github')" title="Remove the GitHub plugin">X</button>
                     </div>
+                    <div class="window-tab" id="tab-agent-web" hidden onclick="switch_tab('agent-web', 'agentWindow')">
+                        <span>Web</span>
+                        <button class="close-btn" onclick="removeAgentPlugin(event, 'web')" title="Remove the Web plugin">X</button>
+                    </div>
                     <div class="plugin-add-wrap">
                         <button type="button" class="plugin-add-btn" id="agent-plugin-add" onclick="togglePluginMenu(event)" title="Add a plugin to this agent">+ plugin</button>
                         <div class="plugin-menu" id="plugin-menu" hidden>
@@ -218,6 +222,19 @@
                                     <button type="button" id="agent-github-disconnect" onclick="disconnectAgentGithub()">Disconnect</button>
                                 </div>
                                 <p id="agent-github-result" role="status" aria-live="polite"></p>
+                            </div>
+                        </section>
+                    </div>
+                </div>
+
+                <div class="tab-panel" id="panel-agent-web">
+                    <div class="window-body">
+                        <section class="agent-github-panel" id="agent-web-panel" aria-live="polite">
+                            <h3>Web Search &amp; Reader plugin</h3>
+                            <p>Allows this agent to search the live web and read public webpages using the configured web tools.</p>
+                            <p id="agent-web-status" role="status">Enable this plugin from the + plugin menu to make web tools available to the agent.</p>
+                            <div class="agent-github-actions">
+                                <button type="button" id="agent-web-disable" onclick="removeAgentPlugin(event, 'web')">Disable Web plugin</button>
                             </div>
                         </section>
                     </div>
@@ -489,7 +506,7 @@
                     {
                         method: "POST",
                         headers: {"Content-Type": "application/json"},
-                        body: JSON.stringify({user_prompt: text, effort})
+                        body: JSON.stringify({user_prompt: text, effort, plugins: agentPluginIds(agent_id)})
                     }
                 );
                 if (!response.ok) {
@@ -771,7 +788,7 @@
                 const startResponse = await fetch("/agent/" + encodeURIComponent(agent_id), {
                     method: "POST",
                     headers: {"Content-Type": "application/json"},
-                    body: JSON.stringify({user_prompt: text, effort})
+                    body: JSON.stringify({user_prompt: text, effort, plugins: agentPluginIds(agent_id)})
                 });
                 if (!startResponse.ok) {
                     throw new Error(await getErrorMessage(startResponse, "Agent request failed"));
@@ -1082,7 +1099,7 @@
                     {
                         method: "POST",
                         headers: {"Content-Type": "application/json"},
-                        body: JSON.stringify({effort})
+                        body: JSON.stringify({effort, plugins: agentPluginIds(agent_id)})
                     }
                 );
                 if (!response.ok) {
@@ -1199,15 +1216,27 @@
         function renderAgentPluginTabs()
         {
             const github_tab = document.getElementById("tab-agent-github");
-            if (!github_tab) return;
+            const web_tab = document.getElementById("tab-agent-web");
             const agent_id = current_agent_id;
             if (!agent_id) {
-                github_tab.hidden = true;
+                if (github_tab) github_tab.hidden = true;
+                if (web_tab) web_tab.hidden = true;
                 return;
             }
-            const connection = agent_github.get(agent_id) || null;
-            const has_connection = Boolean(connection && connection.repo);
-            github_tab.hidden = !(isPluginAdded(agent_id, "github") || has_connection);
+            if (github_tab) {
+                const connection = agent_github.get(agent_id) || null;
+                const has_connection = Boolean(connection && connection.repo);
+                github_tab.hidden = !(isPluginAdded(agent_id, "github") || has_connection);
+            }
+            if (web_tab) {
+                web_tab.hidden = !isPluginAdded(agent_id, "web");
+            }
+            const web_status = document.getElementById("agent-web-status");
+            if (web_status) {
+                web_status.textContent = isPluginAdded(agent_id, "web")
+                    ? "Enabled for this agent — web search and webpage reading are available when the agent runs."
+                    : "Disabled for this agent.";
+            }
         }
 
         function loadAgentPlugins()
@@ -1316,13 +1345,13 @@
             saveAgentPlugins();
             closePluginMenu();
             renderAgentPluginTabs();
-            renderAgentGithub(current_agent_id);
+            if (plugin_id === "github") renderAgentGithub(current_agent_id);
             switch_tab("agent-" + plugin_id, "agentWindow");
         }
 
         function removeAgentPlugin(event, plugin_id)
         {
-            event.stopPropagation();
+            if (event) event.stopPropagation();
             if (!current_agent_id) return;
             agent_plugins.set(
                 current_agent_id,
