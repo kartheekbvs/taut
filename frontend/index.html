@@ -126,7 +126,6 @@
                                 hidden
                             >Resume saved plan</button>
                             <button type="button" id="agent-plan-button" onclick="planAgent()">Plan tasks</button>
-                            <button type="button" id="agent-start-button" onclick="sendAgent()">Start agent</button>
                             <button type="button" id="agent-stop-button" onclick="stopAgent()" hidden>
                                 Stop agent
                             </button>
@@ -213,7 +212,6 @@
             if (current_agent_id === agent_id) {
                 document.getElementById("agent-plan-button").hidden = running;
                 document.getElementById("agent-send-button").hidden = running;
-                document.getElementById("agent-start-button").hidden = running;
                 document.getElementById("agent-stop-button").hidden = !running;
                 document.getElementById("agent-resume-button").disabled = running;
                 document.getElementById("agent-preview-start").disabled = running;
