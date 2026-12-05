@@ -99,8 +99,16 @@
                     <div class="window-tab" id="tab-agent-files" onclick="switch_tab('agent-files', 'agentWindow')">
                         <span>Files</span>
                     </div>
-                    <div class="window-tab" id="tab-agent-github" onclick="switch_tab('agent-github', 'agentWindow')">
+                    <div class="window-tab" id="tab-agent-github" hidden onclick="switch_tab('agent-github', 'agentWindow')">
                         <span>GitHub</span>
+                        <button class="close-btn" onclick="removeAgentPlugin(event, 'github')" title="Remove the GitHub plugin">X</button>
+                    </div>
+                    <div class="plugin-add-wrap">
+                        <button type="button" class="plugin-add-btn" id="agent-plugin-add" onclick="togglePluginMenu(event)" title="Add a plugin to this agent">+ plugin</button>
+                        <div class="plugin-menu" id="plugin-menu" hidden>
+                            <p class="plugin-menu-title">Add a plugin to this agent</p>
+                            <div class="plugin-menu-list" id="plugin-menu-list"></div>
+                        </div>
                     </div>
                 </div>
 
@@ -181,8 +189,12 @@
                 <div class="tab-panel" id="panel-agent-github">
                     <div class="window-body">
                         <section class="agent-github-panel" id="agent-github-panel" aria-live="polite">
-                            <h3>GitHub repository</h3>
+                            <h3>GitHub plugin</h3>
                             <p>Connect a GitHub repository so the agent can load its files, work on them, and push finished changes back as a commit.</p>
+                            <div class="agent-github-oauth" id="agent-github-oauth">
+                                <a id="agent-github-signin" class="agent-github-oauth-btn" href="/github/app/authorize">Sign in with the EntropyApp-agent GitHub App</a>
+                                <span class="agent-github-hint">Authorizes repository access through your GitHub App; then connect the repository below.</span>
+                            </div>
                             <p id="agent-github-status">Loading connection status...</p>
                             <form class="agent-github-connect" id="agent-github-connect-form" onsubmit="return false" hidden>
                                 <label>Repository <span class="agent-github-hint">owner/name</span>
@@ -245,6 +257,8 @@
         const agent_tool_activity = new Map();
         const agent_github = new Map();
         const agent_github_busy = new Set();
+        const agent_plugins = new Map();
+        let plugin_catalog = [];
         let chat_streaming = false;
 
         function setAgentRunning(agent_id, running)
@@ -608,6 +622,7 @@
             resetAgentContext();
             renderAgentToolActivity(agent_id);
             renderAgentGithub(agent_id);
+            renderAgentPluginTabs();
             current_chat_id = null;
             document.getElementById("chromeWindow").style.display = "none";
             document.getElementById("agentWindow").style.display = "flex";
@@ -678,6 +693,7 @@
             setAgentPreview(state.preview);
             agent_github.set(agent_id, state.github || null);
             renderAgentGithub(agent_id);
+            renderAgentPluginTabs();
             if (state.preview) {
                 switch_tab("agent-browser", "agentWindow");
             }
@@ -1113,16 +1129,23 @@
             const status = document.getElementById("agent-github-status");
             const form = document.getElementById("agent-github-connect-form");
             const connected = document.getElementById("agent-github-connected");
+            const oauth = document.getElementById("agent-github-oauth");
             if (!form || !connected) return;
+            const signin = document.getElementById("agent-github-signin");
+            if (signin && agent_id) {
+                signin.href = "/github/app/authorize?agent=" + encodeURIComponent(agent_id);
+            }
             if (!connection || !connection.repo) {
                 status.textContent = "No GitHub repository is connected.";
                 form.hidden = false;
                 connected.hidden = true;
+                if (oauth) oauth.hidden = false;
                 return;
             }
             status.textContent = "A GitHub repository is connected to this agent.";
             form.hidden = true;
             connected.hidden = false;
+            if (oauth) oauth.hidden = true;
             const repo_line = document.getElementById("agent-github-repo-line");
             repo_line.replaceChildren();
             const link = document.createElement("a");
@@ -1147,6 +1170,166 @@
             }
             document.getElementById("agent-github-sync-line").textContent = parts.join(" · ");
         }
+
+        function agentPluginIds(agent_id)
+        {
+            return agent_plugins.get(agent_id) || [];
+        }
+
+        function isPluginAdded(agent_id, plugin_id)
+        {
+            return agentPluginIds(agent_id).includes(plugin_id);
+        }
+
+        function renderAgentPluginTabs()
+        {
+            const github_tab = document.getElementById("tab-agent-github");
+            if (!github_tab) return;
+            const agent_id = current_agent_id;
+            if (!agent_id) {
+                github_tab.hidden = true;
+                return;
+            }
+            const connection = agent_github.get(agent_id) || null;
+            const has_connection = Boolean(connection && connection.repo);
+            github_tab.hidden = !(isPluginAdded(agent_id, "github") || has_connection);
+        }
+
+        function loadAgentPlugins()
+        {
+            try {
+                const stored = JSON.parse(localStorage.getItem("taut:agent-plugins") || "{}");
+                for (const [id, plugins] of Object.entries(stored)) {
+                    if (typeof id === "string" && Array.isArray(plugins)) {
+                        agent_plugins.set(
+                            id,
+                            plugins.filter(plugin => typeof plugin === "string")
+                        );
+                    }
+                }
+            } catch (_) {
+                agent_plugins.clear();
+            }
+        }
+
+        function saveAgentPlugins()
+        {
+            const stored = {};
+            for (const [id, plugins] of agent_plugins) stored[id] = plugins;
+            try {
+                localStorage.setItem("taut:agent-plugins", JSON.stringify(stored));
+            } catch (_) {}
+        }
+
+        async function loadPluginCatalog()
+        {
+            try {
+                const response = await fetch("/api/plugins");
+                if (!response.ok) return;
+                const data = await response.json();
+                if (Array.isArray(data.plugins)) {
+                    plugin_catalog = data.plugins.filter(
+                        plugin => plugin && typeof plugin.id === "string" && typeof plugin.name === "string"
+                    );
+                }
+            } catch (_) {}
+        }
+
+        function togglePluginMenu(event)
+        {
+            event.stopPropagation();
+            const menu = document.getElementById("plugin-menu");
+            if (!menu) return;
+            if (menu.hidden) {
+                renderPluginMenu();
+                menu.hidden = false;
+            } else {
+                menu.hidden = true;
+            }
+        }
+
+        function closePluginMenu()
+        {
+            const menu = document.getElementById("plugin-menu");
+            if (menu) menu.hidden = true;
+        }
+
+        function renderPluginMenu()
+        {
+            const list = document.getElementById("plugin-menu-list");
+            if (!list) return;
+            list.replaceChildren();
+            if (!plugin_catalog.length) {
+                const empty = document.createElement("p");
+                empty.className = "plugin-menu-empty";
+                empty.textContent = "No plugins are available yet.";
+                list.append(empty);
+                return;
+            }
+            for (const plugin of plugin_catalog) {
+                const item = document.createElement("button");
+                item.type = "button";
+                item.className = "plugin-menu-item";
+                const title = document.createElement("span");
+                title.className = "plugin-menu-item-title";
+                title.textContent = plugin.name;
+                const provider = document.createElement("span");
+                provider.className = "plugin-menu-item-provider";
+                provider.textContent = plugin.provider || "";
+                item.append(title, provider);
+                if (plugin.description) item.title = plugin.description;
+                if (isPluginAdded(current_agent_id, plugin.id)) {
+                    item.disabled = true;
+                    item.classList.add("plugin-added");
+                    const badge = document.createElement("span");
+                    badge.className = "plugin-menu-item-badge";
+                    badge.textContent = "added";
+                    item.append(badge);
+                } else {
+                    item.onclick = () => addAgentPlugin(plugin.id);
+                }
+                list.append(item);
+            }
+        }
+
+        function addAgentPlugin(plugin_id)
+        {
+            if (!current_agent_id || !plugin_id) return;
+            const plugins = new Set(agentPluginIds(current_agent_id));
+            plugins.add(plugin_id);
+            agent_plugins.set(current_agent_id, [...plugins]);
+            saveAgentPlugins();
+            closePluginMenu();
+            renderAgentPluginTabs();
+            renderAgentGithub(current_agent_id);
+            switch_tab("agent-" + plugin_id, "agentWindow");
+        }
+
+        function removeAgentPlugin(event, plugin_id)
+        {
+            event.stopPropagation();
+            if (!current_agent_id) return;
+            agent_plugins.set(
+                current_agent_id,
+                agentPluginIds(current_agent_id).filter(id => id !== plugin_id)
+            );
+            saveAgentPlugins();
+            renderAgentPluginTabs();
+            const tab = document.getElementById("tab-agent-" + plugin_id);
+            const panel = document.getElementById("panel-agent-" + plugin_id);
+            if (tab && tab.hidden && panel && panel.classList.contains("active")) {
+                switch_tab("agent-chat", "agentWindow");
+            }
+        }
+
+        document.addEventListener("click", function(event) {
+            const menu = document.getElementById("plugin-menu");
+            if (!menu || menu.hidden) return;
+            if (!(event.target instanceof Element)) return;
+            if (menu.contains(event.target)) return;
+            if (event.target.closest(".plugin-add-wrap")) return;
+            closePluginMenu();
+        });
 
         function setAgentGithubBusy(agent_id, busy)
         {
@@ -1913,6 +2096,8 @@
 
         async function init()
         {
+            loadAgentPlugins();
+            await loadPluginCatalog();
             await load_user();
             await load_chats();
             await load_agents();
