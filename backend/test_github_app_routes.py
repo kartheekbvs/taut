@@ -245,14 +245,44 @@ class GithubAppCallbackTests(unittest.IsolatedAsyncioTestCase):
             request.session["github_installation_id"], "189422753"
         )
 
-    async def test_stateless_code_without_install_is_rejected(self):
+    async def test_stateless_code_restarts_the_state_based_sign_in(self):
+        # GitHub itself started the authorization (install-time interstitial
+        # for an account that had the App installed but not authorized), so
+        # the callback carries a code with no state and no install params.
+        # The code is never exchanged; our own sign-in is restarted and
+        # GitHub bounces the now-authorized user straight back.
         request = _fake_request("https", "taut.twss.shop")
-        with self.assertRaises(HTTPException) as ctx:
-            await server_module.github_app_callback(
-                request, code="crafted-code", state=""
+        exchange = AsyncMock()
+        with patch.object(
+            server_module.github_app, "exchange_code", new=exchange
+        ):
+            response = await server_module.github_app_callback(
+                request, code="stateless-code", state=""
             )
-        self.assertEqual(ctx.exception.status_code, 400)
-        self.assertIn("missing its state", ctx.exception.detail)
+        self.assertIsInstance(response, RedirectResponse)
+        self.assertEqual(
+            response.headers["location"], "/github/app/authorize"
+        )
+        exchange.assert_not_awaited()
+        self.assertNotIn("github_installation_id", request.session)
+
+    async def test_bare_installation_id_without_setup_action_starts_sign_in(
+        self,
+    ):
+        request = _fake_request(
+            "https",
+            "taut.twss.shop",
+            session={"github_app_return": "/agent/agent-9"},
+        )
+        response = await server_module.github_app_callback(
+            request, code="", state="", installation_id="189422753"
+        )
+        self.assertEqual(
+            response.headers["location"], "/github/app/authorize?agent=agent-9"
+        )
+        self.assertEqual(
+            request.session["github_installation_id"], "189422753"
+        )
 
     async def test_state_mismatch_restarts_the_sign_in_once(self):
         # Session cookie did not survive the GitHub redirect: the state

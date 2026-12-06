@@ -63,8 +63,13 @@ in in the same pass — one click for a brand-new user. If the exchange fails
 (for example when the derived redirect URI misses the registered callback
 URL), the callback falls back to the state-based sign-in at
 `/github/app/authorize`, and a redirect without a code goes there directly,
-so installing the App never dead-ends in a "state mismatch" error; only a
-code without the install parameters and without a state is rejected.
+so installing the App never dead-ends in a "state mismatch" error. Codes
+GitHub itself initiated (install-time user authorization for an account
+that had the App installed but not yet authorized: a code with no state
+and no install parameters) are never exchanged either; the callback
+restarts the state-based sign-in, which GitHub completes instantly for the
+now-authorized account, so signing in with a second GitHub account works
+after one invisible extra bounce.
 
 The state-based sign-in also self-heals: if GitHub redirects back with a
 state the session does not recognize (a dropped session cookie, a server

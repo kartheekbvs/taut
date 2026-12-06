@@ -1020,15 +1020,18 @@ async def github_app_callback(
                 )
             return _github_app_start_authorize(request)
         if not state:
-            # A code without a state and without install parameters did not
-            # come from our authorize route: refuse to exchange it.
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    "GitHub App sign-in was missing its state; "
-                    "start the sign-in again from the app"
-                ),
-            )
+            # A stateless code or bare installation id comes from a flow
+            # GitHub itself started (install-time user authorization: the
+            # account already had the App installed but had not authorized
+            # it, so GitHub's interstitial redirects with a code only, and
+            # a configuration redirect can arrive without setup_action).
+            # Never exchange such a code: restart our own state-based
+            # sign-in instead. GitHub sends an already-authorized user
+            # straight back with a fresh code plus state, so this completes
+            # with one invisible bounce and no login-CSRF surface.
+            if installation_id:
+                request.session["github_installation_id"] = installation_id
+            return _github_app_start_authorize(request)
         if github_app.is_retry_state(state):
             # We already restarted once and the session cookie still did not
             # round-trip through github.com. Stop instead of looping and tell
