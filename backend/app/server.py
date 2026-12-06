@@ -8,7 +8,13 @@ from pydantic import BaseModel
 import os 
 from pathlib import Path
 from dotenv import load_dotenv
-from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    RedirectResponse,
+    Response,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from fastapi import FastAPI, HTTPException, Request
 import asyncio
@@ -858,8 +864,10 @@ def _github_app_request_redirect_uri(request: Request) -> str:
 
 
 @app.get("/github/app/authorize")
-async def github_app_authorize(request: Request, agent: str | None = None):
-    state = github_app.generate_state()
+async def github_app_authorize(
+    request: Request, agent: str | None = None, retry: bool = False
+):
+    state = github_app.generate_state(retry)
     redirect_uri = _github_app_request_redirect_uri(request)
     request.session["github_app_state"] = state
     request.session["github_app_redirect_uri"] = redirect_uri
@@ -878,15 +886,68 @@ def _github_app_agent_from_return(return_url: object) -> str | None:
     return match.group(1) if match else None
 
 
-def _github_app_start_authorize(request: Request) -> RedirectResponse:
-    """Restart the state-based user-token sign-in, keeping the return page."""
+def _github_app_start_authorize(
+    request: Request, retry: bool = False
+) -> RedirectResponse:
+    """Restart the state-based user-token sign-in, keeping the return page.
+
+    retry=True is used to self-heal a state mismatch (lost session cookie):
+    it makes the authorize route mint a retry state so the next mismatch
+    stops instead of bouncing the user through GitHub forever.
+    """
     agent = _github_app_agent_from_return(
         request.session.get("github_app_return")
     )
     if not agent:
         request.session.pop("github_app_return", None)
-    return RedirectResponse(
-        "/github/app/authorize" + (f"?agent={agent}" if agent else "")
+    params = []
+    if agent:
+        params.append(f"agent={agent}")
+    if retry:
+        params.append("retry=1")
+    suffix = "?" + "&".join(params) if params else ""
+    return RedirectResponse("/github/app/authorize" + suffix)
+
+
+def _github_app_sign_in_error() -> HTMLResponse:
+    """Browser page for a sign-in that cannot be verified even on retry."""
+    return HTMLResponse(
+        """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GitHub sign-in could not be verified</title>
+<style>
+  body { font-family: system-ui, -apple-system, sans-serif; margin: 0;
+         display: flex; min-height: 100vh; align-items: center;
+         justify-content: center; background: #f6f8fa; color: #1f2328; }
+  .card { background: #fff; border: 1px solid #d0d7de; border-radius: 12px;
+          padding: 32px 40px; max-width: 480px; margin: 16px; }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  p { line-height: 1.6; margin: 0 0 12px; }
+  a.button { display: inline-block; background: #1f2328; color: #fff;
+             padding: 10px 20px; border-radius: 8px; text-decoration: none;
+             font-weight: 600; }
+  code { background: #f6f8fa; padding: 1px 6px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>GitHub sign-in could not be verified</h1>
+  <p>The sign-in session could not be matched when GitHub redirected
+     back to the app. This almost always means cookies for this site
+     were blocked or dropped while you were on github.com.</p>
+  <p>Allow cookies for this site (also in private or incognito windows)
+     and start the sign-in again. Developers: a server reachable over
+     plain <code>http://localhost</code> must not set
+     <code>SESSION_COOKIE_SECURE=true</code>, or every session cookie is
+     silently dropped.</p>
+  <a class="button" href="/github/app/authorize">Start the sign-in again</a>
+</div>
+</body>
+</html>""",
+        status_code=400,
     )
 
 
@@ -958,10 +1019,26 @@ async def github_app_callback(
                     request, token_data, identity, installation_id
                 )
             return _github_app_start_authorize(request)
-        raise HTTPException(
-            status_code=400,
-            detail="GitHub App sign-in state mismatch; start the sign-in again",
-        )
+        if not state:
+            # A code without a state and without install parameters did not
+            # come from our authorize route: refuse to exchange it.
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "GitHub App sign-in was missing its state; "
+                    "start the sign-in again from the app"
+                ),
+            )
+        if github_app.is_retry_state(state):
+            # We already restarted once and the session cookie still did not
+            # round-trip through github.com. Stop instead of looping and tell
+            # the user what to fix in plain HTML, not raw JSON.
+            return _github_app_sign_in_error()
+        # The state exists but the session does not know it (dropped cookie,
+        # server restart, or a second authorize tab overwrote it). Restart
+        # the sign-in once: GitHub sends an already-authorized user straight
+        # back, so this usually completes silently.
+        return _github_app_start_authorize(request, retry=True)
     redirect_uri = request.session.pop(
         "github_app_redirect_uri", None
     ) or _github_app_request_redirect_uri(request)

@@ -180,9 +180,24 @@ async def list_accessible_repositories(
             await client.aclose()
 
 
-def generate_state() -> str:
-    """Random OAuth state value used to link callback to the session."""
-    return secrets.token_urlsafe(24)
+RETRY_STATE_PREFIX = "r."
+
+
+def generate_state(retry: bool = False) -> str:
+    """Random OAuth state value used to link callback to the session.
+
+    A retry state is minted for the second sign-in attempt after a state
+    mismatch. The callback can then tell "restart once" apart from looping
+    forever in a browser whose cookies never round-trip. token_urlsafe
+    never emits a dot, so the prefix cannot collide with plain states.
+    """
+    value = secrets.token_urlsafe(24)
+    return RETRY_STATE_PREFIX + value if retry else value
+
+
+def is_retry_state(state: str) -> bool:
+    """True when state was minted for a second sign-in attempt."""
+    return state.startswith(RETRY_STATE_PREFIX)
 
 
 def authorize_url(state: str, redirect_uri: str | None = None) -> str:

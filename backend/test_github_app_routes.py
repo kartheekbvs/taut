@@ -252,7 +252,85 @@ class GithubAppCallbackTests(unittest.IsolatedAsyncioTestCase):
                 request, code="crafted-code", state=""
             )
         self.assertEqual(ctx.exception.status_code, 400)
-        self.assertIn("state mismatch", ctx.exception.detail)
+        self.assertIn("missing its state", ctx.exception.detail)
+
+    async def test_state_mismatch_restarts_the_sign_in_once(self):
+        # Session cookie did not survive the GitHub redirect: the state
+        # came back but the session does not know it.
+        request = _fake_request("https", "taut.twss.shop")
+        response = await server_module.github_app_callback(
+            request, code="the-code", state="plain-state"
+        )
+        self.assertIsInstance(response, RedirectResponse)
+        self.assertEqual(
+            response.headers["location"], "/github/app/authorize?retry=1"
+        )
+
+    async def test_state_mismatch_restart_keeps_agent_page_when_session_survived(
+        self,
+    ):
+        # Two authorize tabs: the session lives on but its stored state was
+        # overwritten by the newer tab, so the older tab's callback mismatches.
+        request = _fake_request(
+            "https",
+            "taut.twss.shop",
+            session={
+                "github_app_state": "newer-state",
+                "github_app_return": "/agent/agent-7",
+            },
+        )
+        response = await server_module.github_app_callback(
+            request, code="the-code", state="older-state"
+        )
+        self.assertIsInstance(response, RedirectResponse)
+        self.assertEqual(
+            response.headers["location"],
+            "/github/app/authorize?agent=agent-7&retry=1",
+        )
+
+    async def test_retried_state_mismatch_shows_friendly_error_page(self):
+        request = _fake_request("https", "taut.twss.shop")
+        response = await server_module.github_app_callback(
+            request, code="the-code", state="r.already-retried"
+        )
+        self.assertEqual(response.status_code, 400)
+        body = response.body.decode("utf-8")
+        self.assertIn("could not be verified", body)
+        self.assertIn("cookies", body)
+        self.assertIn('href="/github/app/authorize"', body)
+
+    async def test_matching_retry_state_still_signs_the_user_in(self):
+        request = _fake_request(
+            "https",
+            "taut.twss.shop",
+            session={
+                "github_app_state": "r.retry-state",
+                "github_app_redirect_uri": (
+                    "https://taut.twss.shop/github/app/callback"
+                ),
+            },
+        )
+        exchange = AsyncMock(
+            return_value={
+                "access_token": "user-token",
+                "expires_in": 28800,
+                "refresh_token": "refresh-token",
+            }
+        )
+        identity = AsyncMock(
+            return_value={"login": "octocat", "email": "octo@example.com"}
+        )
+        with patch.object(
+            server_module.github_app, "exchange_code", new=exchange
+        ), patch.object(
+            server_module.github_app, "fetch_user_identity", new=identity
+        ):
+            response = await server_module.github_app_callback(
+                request, code="the-code", state="r.retry-state"
+            )
+        self.assertEqual(response.headers["location"], "/")
+        self.assertEqual(request.session["email"], "octo@example.com")
+        self.assertEqual(request.session["github_token"], "user-token")
 
     async def test_missing_code_is_rejected(self):
         request = _fake_request("https", "taut.twss.shop")
@@ -302,6 +380,41 @@ class GithubAppCallbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request.session["github_auth"], "github_app")
         self.assertEqual(
             request.session["github_installation_id"], "189422753"
+        )
+
+
+class GithubAppStateTests(unittest.TestCase):
+    """State minting for the once-only sign-in self-heal."""
+
+    def test_retry_state_is_recognized_and_plain_state_is_not(self):
+        retry_state = server_module.github_app.generate_state(retry=True)
+        plain_state = server_module.github_app.generate_state()
+        self.assertTrue(server_module.github_app.is_retry_state(retry_state))
+        self.assertFalse(server_module.github_app.is_retry_state(plain_state))
+        self.assertNotEqual(retry_state, plain_state)
+
+    def test_generated_states_differ(self):
+        states = {server_module.github_app.generate_state() for _ in range(8)}
+        self.assertEqual(len(states), 8)
+
+
+class GithubAppAuthorizeTests(unittest.IsolatedAsyncioTestCase):
+    """GET /github/app/authorize state minting."""
+
+    async def test_plain_authorize_mints_unmarked_state(self):
+        request = _fake_request("https", "taut.twss.shop")
+        await server_module.github_app_authorize(request)
+        state = request.session["github_app_state"]
+        self.assertFalse(server_module.github_app.is_retry_state(state))
+
+    async def test_retry_authorize_mints_retry_state(self):
+        request = _fake_request("https", "taut.twss.shop")
+        await server_module.github_app_authorize(request, retry=True)
+        state = request.session["github_app_state"]
+        self.assertTrue(server_module.github_app.is_retry_state(state))
+        self.assertEqual(
+            request.session["github_app_redirect_uri"],
+            "https://taut.twss.shop/github/app/callback",
         )
 
 

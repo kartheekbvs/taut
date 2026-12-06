@@ -64,7 +64,19 @@ in in the same pass — one click for a brand-new user. If the exchange fails
 URL), the callback falls back to the state-based sign-in at
 `/github/app/authorize`, and a redirect without a code goes there directly,
 so installing the App never dead-ends in a "state mismatch" error; only a
-code without the install parameters is rejected.
+code without the install parameters and without a state is rejected.
+
+The state-based sign-in also self-heals: if GitHub redirects back with a
+state the session does not recognize (a dropped session cookie, a server
+restart, or a second authorize tab overwriting it), the callback restarts
+the sign-in once instead of failing. Only when the retried sign-in still
+cannot be verified does it show a plain-HTML page explaining that cookies
+are required. Two settings make those cookies reliable: `SESSION_SECRET`
+must be a fixed value shared by every server instance (Render sets it via
+`render.yaml`; a random per-process secret breaks the sign-in whenever the
+server restarts or scales), and `SESSION_COOKIE_SECURE=true` is correct only
+for an HTTPS deployment — a server reached over plain `http://localhost`
+must leave it unset, or the browser silently drops every session cookie.
 
 **Deploying behind a domain (for example https://taut.twss.shop):** in the
 GitHub App settings (GitHub → Settings → Developer settings → GitHub Apps
