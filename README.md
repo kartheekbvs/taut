@@ -5,10 +5,17 @@
 Agent capabilities are plugins, not hardcoded panels. The agent window's
 **+ plugin** button opens a picker backed by `GET /api/plugins`; plugins are
 added per agent from that menu, and a stored repository connection keeps the
-GitHub tab visible for that agent. The per-agent selection is persisted with
+GitHub tab visible for that agent. The frontend builds every plugin's tab
+and panel from that catalog (a generic status panel for `auth.kind "none"`
+plugins, an authorize link for `auth.kind "oauth"` plugins), so a new plugin
+needs a `plugin_catalog()` entry and its tools — no per-plugin frontend code.
+The per-agent selection is persisted with
 the agent: `GET /api/agents/{agent_id}/plugins` reports the enabled plugins,
-and `POST /api/agents/{agent_id}/plugins` with `{"plugins": ["web"]}` stores
-them (the picker calls it automatically, and the send, plan, and run-task
+`POST /api/agents/{agent_id}/plugins` with `{"plugins": ["web"]}` stores
+them, and the generic per-plugin route
+`POST /api/agents/{agent_id}/plugins/{plugin_id}` with `{"enabled": true}`
+toggles one catalog plugin (the picker calls it automatically, falling back
+to the bulk sync on older backends, and the send, plan, and run-task
 requests also accept a `plugins` array that is saved before the run starts).
 Enabled plugins gate the optional MCP tools registered for the run — for
 example the web plugin must be enabled for the agent to get `web_search` and
@@ -37,22 +44,27 @@ available as fallbacks.
 A GitHub App user access token only reaches repositories where the App is
 installed — the OAuth `repo` scope does not apply to GitHub Apps. After
 sign-in, `GET /api/github/app/repositories` lists the repositories the App
-can reach for this user (`signed_in`, `repositories`, `listing_available`,
-and `install_url`), and the GitHub tab shows that list with one-click
-connect plus a refresh button. When the list is empty, install the App on
-a repository from the install page (`install_url`; slug override
-`github_app_slug`), then refresh. Connecting a repository the App cannot
-reach fails with a 400 that points at the install page, and the App needs
-the repository Contents read & write permission for `github_push`.
+can reach for this user (`signed_in`, `needs_install`, `repositories`,
+`listing_available`, and `install_url`). `needs_install` is the flag the
+GitHub tab acts on: it shows one primary **Install & Connect GitHub** button
+pointing at `install_url` (slug override `github_app_slug`) instead of
+requiring the manual owner/name + token form, and it refreshes the list
+automatically when the browser returns from the install. The repositories
+themselves render with one-click connect; connecting a repository the App
+cannot reach fails with a 400 that points at the install page, and the App
+needs the repository Contents read & write permission for `github_push`.
 
 After someone installs the App, GitHub redirects the browser to the App's
 registered setup/callback URL with `installation_id` and `setup_action` (and
-no OAuth state, because that flow starts on github.com). The callback
-remembers the installation and then either returns an already signed-in
-user to their agent page or restarts the state-based sign-in at
-`/github/app/authorize`, so installing the App never dead-ends in a
-"state mismatch" error. The stateless `code` that GitHub may append to
-that redirect is deliberately not exchanged, which keeps login CSRF out.
+no OAuth state, because that flow starts on github.com). With "Request user
+authorization (OAuth) during installation" enabled on the App, that redirect
+carries a one-time code too, and the callback exchanges it and signs the user
+in in the same pass — one click for a brand-new user. If the exchange fails
+(for example when the derived redirect URI misses the registered callback
+URL), the callback falls back to the state-based sign-in at
+`/github/app/authorize`, and a redirect without a code goes there directly,
+so installing the App never dead-ends in a "state mismatch" error; only a
+code without the install parameters is rejected.
 
 **Deploying behind a domain (for example https://taut.twss.shop):** in the
 GitHub App settings (GitHub → Settings → Developer settings → GitHub Apps

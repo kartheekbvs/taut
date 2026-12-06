@@ -31,6 +31,7 @@ from agents.context import (
     truncate_text,
 )
 from agents.planner import AgentPlanner, AgentPlanningError
+from app.github_app import catalog_plugin_ids
 from agents.local_preview import LocalPreviewError, LocalPreviewManager
 from agents.storage import WorkspaceStorage, WorkspaceStorageError
 from sandbox.config import SandboxConfigurationError
@@ -58,7 +59,8 @@ VALID_TASK_STATUSES = {
 
 # Plugin ids the agent window can enable per agent; they gate which optional
 # MCP tools (for example web_search / web_read) are registered for the run.
-AGENT_PLUGIN_IDS = {"github", "web"}
+# Derived from the plugin catalog so a new plugin needs no manager changes.
+AGENT_PLUGIN_IDS = catalog_plugin_ids()
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 WORKSPACES_DIR = BACKEND_DIR / "workspaces"
 PREVIEW_IDLE_TIMEOUT_SECONDS = 10 * 60

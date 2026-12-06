@@ -237,6 +237,21 @@ def plugin_catalog() -> list[dict]:
     ]
 
 
+def catalog_plugin_ids() -> set[str]:
+    """Plugin ids advertised by the catalog.
+
+    Everything that keys off "which plugins exist" (per-agent plugin
+    validation, the generic per-plugin toggle endpoint, frontend tabs)
+    derives from this, so adding a plugin to ``plugin_catalog`` is the
+    only change a new plugin needs.
+    """
+    return {
+        plugin["id"]
+        for plugin in plugin_catalog()
+        if isinstance(plugin.get("id"), str) and plugin["id"]
+    }
+
+
 def token_session_fields(token_data: dict, issued_at: float | None = None) -> dict:
     """Map a GitHub App token response onto session fields.
 

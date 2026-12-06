@@ -51,6 +51,9 @@ class AgentTaskRunRequest(BaseModel):
 class AgentPluginsRequest(BaseModel):
     plugins: list[str]
 
+class AgentPluginToggleRequest(BaseModel):
+    enabled: bool = True
+
 class AgentGithubConnectRequest(BaseModel):
     repo: str
     branch: str | None = None
@@ -731,7 +734,11 @@ async def github_app_repositories(request: Request):
     A GitHub App user access token only reaches repositories where the App
     is installed (the OAuth 'repo' scope does not apply to GitHub Apps), so
     the GitHub plugin panel offers this list after sign-in instead of a
-    blind owner/name guess.
+    blind owner/name guess. ``needs_install`` tells the UI to point the user
+    at ``install_url`` (the install page runs install plus user
+    authorization in one pass when "Request user authorization during
+    installation" is enabled on the App), so a brand-new user self-serves
+    without any manual setup.
     """
     email = request.session.get("email")
     if not email:
@@ -740,7 +747,9 @@ async def github_app_repositories(request: Request):
     if not token:
         return {
             "signed_in": False,
+            "needs_install": True,
             "repositories": [],
+            "listing_available": False,
             "install_url": github_app.app_install_url(),
         }
     try:
@@ -750,6 +759,7 @@ async def github_app_repositories(request: Request):
         # with a personal access token still works for those sessions.
         return {
             "signed_in": True,
+            "needs_install": False,
             "repositories": [],
             "listing_available": False,
             "install_url": github_app.app_install_url(),
@@ -761,6 +771,7 @@ async def github_app_repositories(request: Request):
         ) from exc
     return {
         "signed_in": True,
+        "needs_install": not repositories,
         "repositories": repositories,
         "listing_available": True,
         "install_url": github_app.app_install_url(
@@ -776,6 +787,39 @@ async def get_agent_plugins(agent_id: str, request: Request):
         raise HTTPException(status_code=401, detail="Not authenticated")
     try:
         return await agent_manager.get_plugins(agent_id, email)
+    except (AgentWorkflowError, WorkspaceStorageError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post("/api/agents/{agent_id}/plugins/{plugin_id}")
+async def toggle_agent_plugin(
+    agent_id: str,
+    plugin_id: str,
+    req: AgentPluginToggleRequest,
+    request: Request,
+):
+    """Enable or disable one catalog plugin for this agent.
+
+    Any plugin advertised by ``plugin_catalog()`` toggles through this one
+    generic endpoint, so adding a plugin to the catalog is the only change a
+    new plugin needs — no per-plugin routes or frontend handlers.
+    """
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    if plugin_id not in github_app.catalog_plugin_ids():
+        raise HTTPException(
+            status_code=404,
+            detail=f"Unknown plugin: {plugin_id}",
+        )
+    try:
+        current = await agent_manager.get_plugins(agent_id, email)
+        plugins = set(current.get("plugins", []))
+        if req.enabled:
+            plugins.add(plugin_id)
+        else:
+            plugins.discard(plugin_id)
+        return await agent_manager.save_plugins(agent_id, email, sorted(plugins))
     except (AgentWorkflowError, WorkspaceStorageError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
@@ -834,6 +878,36 @@ def _github_app_agent_from_return(return_url: object) -> str | None:
     return match.group(1) if match else None
 
 
+def _github_app_start_authorize(request: Request) -> RedirectResponse:
+    """Restart the state-based user-token sign-in, keeping the return page."""
+    agent = _github_app_agent_from_return(
+        request.session.get("github_app_return")
+    )
+    if not agent:
+        request.session.pop("github_app_return", None)
+    return RedirectResponse(
+        "/github/app/authorize" + (f"?agent={agent}" if agent else "")
+    )
+
+
+def _github_app_sign_in(
+    request: Request,
+    token_data: dict,
+    identity: dict,
+    installation_id: str | None,
+) -> RedirectResponse:
+    """Store the GitHub App session and return the user to their agent."""
+    request.session["email"] = identity["email"]
+    request.session["user"] = identity["login"]
+    for field, value in github_app.token_session_fields(token_data).items():
+        request.session[field] = value
+    request.session["github_auth"] = "github_app"
+    if installation_id:
+        request.session["github_installation_id"] = installation_id
+    destination = request.session.pop("github_app_return", None) or "/"
+    return RedirectResponse(destination)
+
+
 @app.get("/github/app/callback")
 async def github_app_callback(
     request: Request,
@@ -850,9 +924,10 @@ async def github_app_callback(
         )
     if not expected_state or expected_state != state:
         # GitHub redirects here right after the App is installed or updated.
-        # That redirect starts on github.com, so it carries no OAuth state
-        # (and any stateless "code" cannot be trusted for sign-in). Remember
-        # the installation and finish the sign-in instead of failing it.
+        # That redirect starts on github.com, so it carries no OAuth state of
+        # ours; with "Request user authorization during installation"
+        # enabled on the App it also carries a one-time code, so a brand-new
+        # user is signed in in the same pass instead of authorizing twice.
         if installation_id and setup_action:
             request.session["github_installation_id"] = installation_id
             if (
@@ -865,16 +940,24 @@ async def github_app_callback(
                     request.session.pop("github_app_return", None) or "/"
                 )
                 return RedirectResponse(destination)
-            # Not signed in yet: run the state-based user-token flow, keeping
-            # the agent page the sign-in started from when it is known.
-            agent = _github_app_agent_from_return(
-                request.session.get("github_app_return")
-            )
-            if not agent:
-                request.session.pop("github_app_return", None)
-            return RedirectResponse(
-                "/github/app/authorize" + (f"?agent={agent}" if agent else "")
-            )
+            if code:
+                # Exchange the install-time code now. If that fails (for
+                # example when the derived redirect URI misses the
+                # registered callback URL), fall back to the state-based
+                # flow rather than failing the whole onboarding.
+                try:
+                    token_data = await github_app.exchange_code(
+                        code, _github_app_request_redirect_uri(request)
+                    )
+                    identity = await github_app.fetch_user_identity(
+                        token_data["access_token"]
+                    )
+                except (github_app.GithubAppError, httpx.TimeoutException):
+                    return _github_app_start_authorize(request)
+                return _github_app_sign_in(
+                    request, token_data, identity, installation_id
+                )
+            return _github_app_start_authorize(request)
         raise HTTPException(
             status_code=400,
             detail="GitHub App sign-in state mismatch; start the sign-in again",
@@ -893,15 +976,7 @@ async def github_app_callback(
             detail="GitHub request timed out. Check your internet connection and try again.",
         ) from exc
 
-    request.session["email"] = identity["email"]
-    request.session["user"] = identity["login"]
-    for field, value in github_app.token_session_fields(token_data).items():
-        request.session[field] = value
-    request.session["github_auth"] = "github_app"
-    if installation_id:
-        request.session["github_installation_id"] = installation_id
-    destination = request.session.pop("github_app_return", None) or "/"
-    return RedirectResponse(destination)
+    return _github_app_sign_in(request, token_data, identity, installation_id)
 
 
 async def session_github_token(request: Request) -> str | None:

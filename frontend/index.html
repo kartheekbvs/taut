@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html>
 <head>
+    <meta charset="UTF-8" />
     <title>TAUT - Home</title>
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <link rel="stylesheet" href="/css/styles.css?v=4" />
@@ -102,10 +103,6 @@
                     <div class="window-tab" id="tab-agent-github" hidden onclick="switch_tab('agent-github', 'agentWindow')">
                         <span>GitHub</span>
                         <button class="close-btn" onclick="removeAgentPlugin(event, 'github')" title="Remove the GitHub plugin">X</button>
-                    </div>
-                    <div class="window-tab" id="tab-agent-web" hidden onclick="switch_tab('agent-web', 'agentWindow')">
-                        <span>Web</span>
-                        <button class="close-btn" onclick="removeAgentPlugin(event, 'web')" title="Remove the Web plugin">X</button>
                     </div>
                     <div class="plugin-add-wrap">
                         <button type="button" class="plugin-add-btn" id="agent-plugin-add" onclick="togglePluginMenu(event)" title="Add a plugin to this agent">+ plugin</button>
@@ -227,19 +224,6 @@
                                     <button type="button" id="agent-github-disconnect" onclick="disconnectAgentGithub()">Disconnect</button>
                                 </div>
                                 <p id="agent-github-result" role="status" aria-live="polite"></p>
-                            </div>
-                        </section>
-                    </div>
-                </div>
-
-                <div class="tab-panel" id="panel-agent-web">
-                    <div class="window-body">
-                        <section class="agent-github-panel" id="agent-web-panel" aria-live="polite">
-                            <h3>Web Search &amp; Reader plugin</h3>
-                            <p>Allows this agent to search the live web and read public webpages using the configured web tools.</p>
-                            <p id="agent-web-status" role="status">Enable this plugin from the + plugin menu to make web tools available to the agent.</p>
-                            <div class="agent-github-actions">
-                                <button type="button" id="agent-web-disable" onclick="removeAgentPlugin(event, 'web')">Disable Web plugin</button>
                             </div>
                         </section>
                     </div>
@@ -1248,20 +1232,36 @@
                 const data = await response.json();
                 agent_github_repos.set(agent_id, {
                     signed_in: Boolean(data.signed_in),
+                    needs_install: Boolean(data.needs_install),
                     repositories: Array.isArray(data.repositories) ? data.repositories : [],
                     listing_available: data.listing_available !== false,
                     install_url: data.install_url || null
                 });
             } catch (_) {
+                // Not signed in yet, or the listing failed: the install page is
+                // the one action that always unblocks a new user.
                 agent_github_repos.set(agent_id, {
                     signed_in: false,
+                    needs_install: true,
                     repositories: [],
-                    listing_available: true,
+                    listing_available: false,
                     install_url: null
                 });
             }
             renderAgentGithubRepos();
         }
+
+        // When the user returns from the GitHub install tab, refresh the
+        // repository list automatically so onboarding finishes without a
+        // manual reload.
+        window.addEventListener("focus", () => {
+            const agent_id = current_agent_id;
+            if (!agent_id) return;
+            const info = agent_github_repos.get(agent_id);
+            if (info && info.needs_install) {
+                loadAgentGithubRepositories(true);
+            }
+        });
 
         function renderAgentGithubRepos()
         {
@@ -1271,7 +1271,7 @@
             const oauth = document.getElementById("agent-github-oauth");
             if (!agent_id || !container || !list) return;
             const info = agent_github_repos.get(agent_id) || {
-                signed_in: false, repositories: [], listing_available: true, install_url: null
+                signed_in: false, needs_install: false, repositories: [], listing_available: true, install_url: null
             };
             const connection = agent_github.get(agent_id) || null;
             if (connection && connection.repo) {
@@ -1279,6 +1279,26 @@
                 return;
             }
             list.replaceChildren();
+            if (info.needs_install) {
+                // One primary action for a fresh user: the install page runs
+                // install plus user authorization in one pass, so the
+                // callback signs them in and returns them here.
+                if (oauth) oauth.hidden = info.signed_in;
+                const install = document.createElement("a");
+                install.className = "agent-github-oauth-btn";
+                install.href = info.install_url ||
+                    "https://github.com/apps/entropyapp-agent/installations/new";
+                install.target = "_blank";
+                install.rel = "noopener";
+                install.textContent = "Install & Connect GitHub";
+                const hint = document.createElement("p");
+                hint.className = "agent-github-hint";
+                hint.textContent =
+                    "Install the EntropyApp-agent GitHub App on your repositories — GitHub signs you in and " +
+                    "returns you here in the same step, then this list fills in automatically.";
+                list.append(install, hint);
+                return;
+            }
             if (!info.signed_in) {
                 // Not signed in with the GitHub App: keep the sign-in row only.
                 if (oauth) oauth.hidden = false;
@@ -1349,29 +1369,128 @@
             return agentPluginIds(agent_id).includes(plugin_id);
         }
 
-        function renderAgentPluginTabs()
+        // Specialized panel renderers per plugin id. Anything not listed
+        // gets the generic data-driven panel below, so adding a plugin to
+        // the catalog needs no frontend handler.
+        const PLUGIN_PANEL_RENDERERS = {
+            github: renderAgentGithub
+        };
+
+        // Plugins whose tab stays visible even when not enabled for this
+        // agent, because they carry state to manage (a connected repo).
+        function pluginTabPinned(agent_id, plugin_id)
         {
+            if (plugin_id !== "github") return false;
+            const connection = agent_github.get(agent_id) || null;
+            return Boolean(connection && connection.repo);
+        }
+
+        function ensureAgentPluginTab(plugin)
+        {
+            // Tabs and panels are index-paired by switch_tab, so every
+            // dynamically created tab must come with its panel, appended at
+            // the end in the same order.
+            if (!plugin || typeof plugin.id !== "string") return;
+            let tab = document.getElementById("tab-agent-" + plugin.id);
+            if (tab) return;
             const github_tab = document.getElementById("tab-agent-github");
-            const web_tab = document.getElementById("tab-agent-web");
-            const agent_id = current_agent_id;
-            if (!agent_id) {
-                if (github_tab) github_tab.hidden = true;
-                if (web_tab) web_tab.hidden = true;
+            const tabs_parent = github_tab ? github_tab.parentElement : null;
+            if (!tabs_parent) return;
+            tab = document.createElement("div");
+            tab.className = "window-tab";
+            tab.id = "tab-agent-" + plugin.id;
+            tab.hidden = true;
+            tab.onclick = () => switch_tab("agent-" + plugin.id, "agentWindow");
+            const label = document.createElement("span");
+            label.textContent = plugin.name || plugin.id;
+            const close = document.createElement("button");
+            close.className = "close-btn";
+            close.title = "Remove the " + (plugin.name || plugin.id) + " plugin";
+            close.textContent = "X";
+            close.onclick = event => removeAgentPlugin(event, plugin.id);
+            tab.append(label, close);
+            const add_wrap = tabs_parent.querySelector(":scope > .plugin-add-wrap");
+            if (add_wrap) tabs_parent.insertBefore(tab, add_wrap);
+            else tabs_parent.appendChild(tab);
+
+            const github_panel = document.getElementById("panel-agent-github");
+            const panels_parent = github_panel ? github_panel.parentElement : null;
+            if (!panels_parent) return;
+            const panel = document.createElement("div");
+            panel.className = "tab-panel";
+            panel.id = "panel-agent-" + plugin.id;
+            const body = document.createElement("div");
+            body.className = "window-body";
+            const section = document.createElement("section");
+            // Reuse the GitHub panel styling for plugin panels: the layout
+            // (heading, hint rows, action row) is the same for every plugin.
+            section.className = "agent-github-panel";
+            section.id = "agent-plugin-" + plugin.id;
+            const title = document.createElement("h3");
+            title.textContent = (plugin.name || plugin.id) + " plugin";
+            const about = document.createElement("p");
+            about.textContent = plugin.description || "";
+            const status = document.createElement("p");
+            status.id = "plugin-status-" + plugin.id;
+            status.setAttribute("role", "status");
+            section.append(title, about, status);
+            const actions = document.createElement("div");
+            actions.className = "agent-github-actions";
+            if (plugin.auth && plugin.auth.kind === "oauth" && plugin.auth.authorize_path) {
+                const authorize = document.createElement("a");
+                authorize.className = "agent-github-oauth-btn";
+                authorize.href = plugin.auth.authorize_path;
+                authorize.textContent = "Authorize " + (plugin.name || plugin.id);
+                actions.append(authorize);
+            }
+            const disable = document.createElement("button");
+            disable.type = "button";
+            disable.textContent = "Disable " + (plugin.name || plugin.id) + " plugin";
+            disable.onclick = event => removeAgentPlugin(event, plugin.id);
+            actions.append(disable);
+            section.append(actions);
+            body.append(section);
+            panel.append(body);
+            panels_parent.appendChild(panel);
+        }
+
+        function renderAgentPluginPanel(plugin, agent_id)
+        {
+            const renderer = PLUGIN_PANEL_RENDERERS[plugin.id];
+            if (renderer) {
+                renderer(agent_id);
                 return;
             }
-            if (github_tab) {
-                const connection = agent_github.get(agent_id) || null;
-                const has_connection = Boolean(connection && connection.repo);
-                github_tab.hidden = !(isPluginAdded(agent_id, "github") || has_connection);
+            const status = document.getElementById("plugin-status-" + plugin.id);
+            if (!status) return;
+            const enabled = isPluginAdded(agent_id, plugin.id);
+            status.textContent = enabled
+                ? "Enabled for this agent — its tools are available when the agent runs."
+                : "Enable this plugin from the + plugin menu to make its tools available to the agent.";
+        }
+
+        function renderAgentPluginTabs()
+        {
+            const agent_id = current_agent_id;
+            if (!agent_id) {
+                for (const plugin of plugin_catalog) {
+                    ensureAgentPluginTab(plugin);
+                }
+                for (const tab of document.querySelectorAll('.window-tab[id^="tab-agent-"]')) {
+                    if (tab.id === "tab-agent-chat" || tab.id === "tab-agent-browser" || tab.id === "tab-agent-files") continue;
+                    tab.hidden = true;
+                }
+                return;
             }
-            if (web_tab) {
-                web_tab.hidden = !isPluginAdded(agent_id, "web");
-            }
-            const web_status = document.getElementById("agent-web-status");
-            if (web_status) {
-                web_status.textContent = isPluginAdded(agent_id, "web")
-                    ? "Enabled for this agent — web search and webpage reading are available when the agent runs."
-                    : "Disabled for this agent.";
+            for (const plugin of plugin_catalog) {
+                ensureAgentPluginTab(plugin);
+                const tab = document.getElementById("tab-agent-" + plugin.id);
+                if (tab) {
+                    tab.hidden = !(
+                        isPluginAdded(agent_id, plugin.id) || pluginTabPinned(agent_id, plugin.id)
+                    );
+                }
+                renderAgentPluginPanel(plugin, agent_id);
             }
         }
 
@@ -1401,6 +1520,23 @@
             } catch (_) {}
         }
 
+        function persistAgentPlugin(agent_id, plugin_id, enabled)
+        {
+            // Generic per-plugin endpoint from the catalog; fall back to the
+            // bulk sync for older backends so the change still lands.
+            fetch(
+                "/api/agents/" + encodeURIComponent(agent_id)
+                    + "/plugins/" + encodeURIComponent(plugin_id),
+                {
+                    method: "POST",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({enabled})
+                }
+            ).then(response => {
+                if (!response.ok) throw new Error("plugin toggle failed");
+            }).catch(() => persistAgentPlugins(agent_id));
+        }
+
         function persistAgentPlugins(agent_id)
         {
             // Keep the backend in sync so plugin tools are registered for the
@@ -1423,6 +1559,7 @@
                     plugin_catalog = data.plugins.filter(
                         plugin => plugin && typeof plugin.id === "string" && typeof plugin.name === "string"
                     );
+                    renderAgentPluginTabs();
                 }
             } catch (_) {}
         }
@@ -1491,10 +1628,11 @@
             plugins.add(plugin_id);
             agent_plugins.set(current_agent_id, [...plugins]);
             saveAgentPlugins();
-            persistAgentPlugins(current_agent_id);
+            persistAgentPlugin(current_agent_id, plugin_id, true);
             closePluginMenu();
+            const plugin = plugin_catalog.find(p => p.id === plugin_id) || {id: plugin_id};
+            ensureAgentPluginTab(plugin);
             renderAgentPluginTabs();
-            if (plugin_id === "github") renderAgentGithub(current_agent_id);
             switch_tab("agent-" + plugin_id, "agentWindow");
         }
 
@@ -1507,7 +1645,7 @@
                 agentPluginIds(current_agent_id).filter(id => id !== plugin_id)
             );
             saveAgentPlugins();
-            persistAgentPlugins(current_agent_id);
+            persistAgentPlugin(current_agent_id, plugin_id, false);
             renderAgentPluginTabs();
             const tab = document.getElementById("tab-agent-" + plugin_id);
             const panel = document.getElementById("panel-agent-" + plugin_id);

@@ -160,22 +160,89 @@ class GithubAppCallbackTests(unittest.IsolatedAsyncioTestCase):
             request.session["github_app_return"], "/agent/agent-7"
         )
 
-    async def test_setup_redirect_never_exchanges_a_stateless_code(self):
+    async def test_setup_redirect_exchanges_the_install_code_and_signs_in(self):
         request = _fake_request("https", "taut.twss.shop")
+        exchange = AsyncMock(
+            return_value={
+                "access_token": "install-token",
+                "expires_in": 28800,
+                "refresh_token": "refresh-token",
+            }
+        )
+        identity = AsyncMock(
+            return_value={"login": "octocat", "email": "octo@example.com"}
+        )
         with patch.object(
-            server_module.github_app,
-            "exchange_code",
-            new=AsyncMock(side_effect=AssertionError("must not exchange")),
+            server_module.github_app, "exchange_code", new=exchange
+        ), patch.object(
+            server_module.github_app, "fetch_user_identity", new=identity
         ):
             response = await server_module.github_app_callback(
                 request,
-                code="crafted-code",
+                code="install-code",
+                state="",
+                installation_id="189422753",
+                setup_action="install",
+            )
+        self.assertEqual(response.headers["location"], "/")
+        exchange.assert_awaited_once_with(
+            "install-code", "https://taut.twss.shop/github/app/callback"
+        )
+        self.assertEqual(request.session["email"], "octo@example.com")
+        self.assertEqual(request.session["github_token"], "install-token")
+        self.assertEqual(request.session["github_auth"], "github_app")
+        self.assertEqual(
+            request.session["github_installation_id"], "189422753"
+        )
+
+    async def test_setup_redirect_keeps_agent_page_when_signing_in_from_install_code(self):
+        request = _fake_request(
+            "https",
+            "taut.twss.shop",
+            session={"github_app_return": "/agent/agent-7"},
+        )
+        exchange = AsyncMock(return_value={"access_token": "install-token"})
+        identity = AsyncMock(
+            return_value={"login": "octocat", "email": "octo@example.com"}
+        )
+        with patch.object(
+            server_module.github_app, "exchange_code", new=exchange
+        ), patch.object(
+            server_module.github_app, "fetch_user_identity", new=identity
+        ):
+            response = await server_module.github_app_callback(
+                request,
+                code="install-code",
+                state="",
+                installation_id="189422753",
+                setup_action="install",
+            )
+        self.assertEqual(response.headers["location"], "/agent/agent-7")
+        self.assertNotIn("github_app_return", request.session)
+
+    async def test_setup_redirect_falls_back_to_authorize_when_exchange_fails(self):
+        request = _fake_request(
+            "https",
+            "taut.twss.shop",
+            session={"github_app_return": "/agent/agent-7"},
+        )
+        with patch.object(
+            server_module.github_app,
+            "exchange_code",
+            new=AsyncMock(side_effect=server_module.github_app.GithubAppError("bad code")),
+        ):
+            response = await server_module.github_app_callback(
+                request,
+                code="expired-code",
                 state="",
                 installation_id="189422753",
                 setup_action="install",
             )
         self.assertEqual(
-            response.headers["location"], "/github/app/authorize"
+            response.headers["location"], "/github/app/authorize?agent=agent-7"
+        )
+        self.assertEqual(
+            request.session["github_installation_id"], "189422753"
         )
 
     async def test_stateless_code_without_install_is_rejected(self):
@@ -236,6 +303,144 @@ class GithubAppCallbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             request.session["github_installation_id"], "189422753"
         )
+
+
+class GithubAppRepositoriesTests(unittest.IsolatedAsyncioTestCase):
+    """GET /api/github/app/repositories self-serve states."""
+
+    @staticmethod
+    def _signed_in_request():
+        return _fake_request(
+            "https", "taut.twss.shop", session={"email": "octo@example.com"}
+        )
+
+    async def test_without_token_reports_needs_install(self):
+        request = self._signed_in_request()
+        with patch.object(
+            server_module,
+            "session_github_token",
+            new=AsyncMock(return_value=None),
+        ):
+            response = await server_module.github_app_repositories(request)
+        self.assertFalse(response["signed_in"])
+        self.assertTrue(response["needs_install"])
+        self.assertEqual(response["repositories"], [])
+        self.assertIn("installations/new", response["install_url"])
+
+    async def test_without_installations_reports_needs_install(self):
+        request = self._signed_in_request()
+        with patch.object(
+            server_module,
+            "session_github_token",
+            new=AsyncMock(return_value="user-token"),
+        ), patch.object(
+            server_module.github_app,
+            "list_accessible_repositories",
+            new=AsyncMock(return_value=([], "entropyapp-agent")),
+        ):
+            response = await server_module.github_app_repositories(request)
+        self.assertTrue(response["signed_in"])
+        self.assertTrue(response["needs_install"])
+        self.assertTrue(response["listing_available"])
+        self.assertIn("installations/new", response["install_url"])
+
+    async def test_with_repositories_reports_install_done(self):
+        request = self._signed_in_request()
+        with patch.object(
+            server_module,
+            "session_github_token",
+            new=AsyncMock(return_value="user-token"),
+        ), patch.object(
+            server_module.github_app,
+            "list_accessible_repositories",
+            new=AsyncMock(
+                return_value=([{"full_name": "octocat/hello"}], "entropyapp-agent")
+            ),
+        ):
+            response = await server_module.github_app_repositories(request)
+        self.assertTrue(response["signed_in"])
+        self.assertFalse(response["needs_install"])
+        self.assertEqual(
+            response["repositories"], [{"full_name": "octocat/hello"}]
+        )
+
+    async def test_requires_authentication(self):
+        request = _fake_request("https", "taut.twss.shop")
+        with self.assertRaises(HTTPException) as ctx:
+            await server_module.github_app_repositories(request)
+        self.assertEqual(ctx.exception.status_code, 401)
+
+
+class _StubAgentManager:
+    """Minimal agent_manager stand-in for the toggle endpoint tests."""
+
+    def __init__(self):
+        self.saved = None
+
+    async def get_plugins(self, agent_id, email):
+        return {"agent_id": agent_id, "plugins": ["web"]}
+
+    async def save_plugins(self, agent_id, email, plugins):
+        self.saved = list(plugins)
+        return {"agent_id": agent_id, "plugins": self.saved}
+
+
+class ToggleAgentPluginTests(unittest.IsolatedAsyncioTestCase):
+    """POST /api/agents/{agent_id}/plugins/{plugin_id} behavior."""
+
+    @staticmethod
+    def _request():
+        return _fake_request(
+            "https", "taut.twss.shop", session={"email": "octo@example.com"}
+        )
+
+    async def test_enabling_adds_catalog_plugin_to_selection(self):
+        stub = _StubAgentManager()
+        with patch.object(server_module, "agent_manager", stub):
+            response = await server_module.toggle_agent_plugin(
+                "agent-1",
+                "github",
+                server_module.AgentPluginToggleRequest(enabled=True),
+                self._request(),
+            )
+        self.assertEqual(stub.saved, ["github", "web"])
+        self.assertEqual(response["plugins"], stub.saved)
+
+    async def test_disabling_removes_plugin_from_selection(self):
+        stub = _StubAgentManager()
+        with patch.object(server_module, "agent_manager", stub):
+            response = await server_module.toggle_agent_plugin(
+                "agent-1",
+                "web",
+                server_module.AgentPluginToggleRequest(enabled=False),
+                self._request(),
+            )
+        self.assertEqual(stub.saved, [])
+        self.assertEqual(response["plugins"], stub.saved)
+
+    async def test_unknown_plugin_is_rejected_without_touching_the_agent(self):
+        stub = _StubAgentManager()
+        with patch.object(server_module, "agent_manager", stub):
+            with self.assertRaises(HTTPException) as ctx:
+                await server_module.toggle_agent_plugin(
+                    "agent-1",
+                    "does-not-exist",
+                    server_module.AgentPluginToggleRequest(enabled=True),
+                    self._request(),
+                )
+        self.assertEqual(ctx.exception.status_code, 404)
+        self.assertIsNone(stub.saved)
+
+    async def test_requires_authentication(self):
+        request = _fake_request("https", "taut.twss.shop")
+        with self.assertRaises(HTTPException) as ctx:
+            await server_module.toggle_agent_plugin(
+                "agent-1",
+                "github",
+                server_module.AgentPluginToggleRequest(enabled=True),
+                request,
+            )
+        self.assertEqual(ctx.exception.status_code, 401)
 
 
 if __name__ == "__main__":
