@@ -773,13 +773,26 @@ class AgentManager:
             responses,
             restore_workspace=False,
         ) as session:
-            checkpoint, files = await self._checkpoint_workspace(
-                session,
-                agent_id,
-                email,
-                todos,
-                responses,
-            )
+            try:
+                checkpoint, files = await self._checkpoint_workspace(
+                    session,
+                    agent_id,
+                    email,
+                    todos,
+                    responses,
+                )
+            except (AgentWorkflowError, WorkspaceStorageError) as exc:
+                # Supabase Storage sits behind a WAF that sometimes rejects
+                # an upload with an HTML block page. The work still lives in
+                # the local workspace, so keep it on disk (do not clear) and
+                # let the next checkpoint retry instead of failing the run.
+                logger.warning(
+                    "Workspace checkpoint failed for agent %s; keeping the "
+                    "local workspace: %s",
+                    agent_id,
+                    exc,
+                )
+                return None
         self._clear_local_workspace(agent_id)
         return {"checkpoint": checkpoint, "files": files}
 
@@ -809,6 +822,51 @@ class AgentManager:
         )
         self._save_state(agent_id, email, todos, responses)
         return checkpoint, files
+
+    async def _checkpoint_workspace_safe(
+        self,
+        session,
+        agent_id: str,
+        email: str,
+        todos: list,
+        responses: dict,
+        emit_event=None,
+    ):
+        """Checkpoint the workspace without ever aborting the agent loop.
+
+        Supabase Storage sits behind a WAF that sometimes rejects an upload
+        with an HTML block page (Cloudflare 403). The agent's work still
+        lives in the local workspace, so a persistence failure must not
+        stop the run: report it, keep the previous snapshot, and let the
+        next checkpoint retry the upload.
+        """
+        try:
+            return await self._checkpoint_workspace(
+                session, agent_id, email, todos, responses
+            )
+        except (AgentWorkflowError, WorkspaceStorageError) as exc:
+            logger.warning(
+                "Workspace checkpoint failed for agent %s; keeping the "
+                "local workspace and continuing the run: %s",
+                agent_id,
+                exc,
+            )
+            if emit_event is not None:
+                await emit_event(
+                    {
+                        "type": "workspace_checkpoint_failed",
+                        "error": truncate_text(str(exc), MAX_TOOL_OUTPUT_CHARS),
+                    }
+                )
+            try:
+                files = [
+                    path
+                    for path in await self._list_workspace(session)
+                    if not path.endswith("/")
+                ]
+            except (AgentWorkflowError, McpError):
+                files = []
+            return files, responses.get("workspace_snapshot")
 
     @staticmethod
     def _tool_text(result):
@@ -2061,12 +2119,13 @@ class AgentManager:
                 })
 
             async def checkpoint_workspace():
-                files, checkpoint = await self._checkpoint_workspace(
+                files, checkpoint = await self._checkpoint_workspace_safe(
                     session,
                     agent_id,
                     email,
                     todos,
                     responses,
+                    emit_browser_event,
                 )
                 await emit_browser_event({
                     "type": "workspace_checkpoint",
@@ -2595,12 +2654,13 @@ class AgentManager:
                 ]
 
                 async def checkpoint_workspace():
-                    return await self._checkpoint_workspace(
+                    return await self._checkpoint_workspace_safe(
                         session,
                         agent_id,
                         email,
                         todos,
                         responses,
+                        emit_event,
                     )
 
                 async def record_response(content):
@@ -2986,12 +3046,13 @@ class AgentManager:
             ]
 
             async def checkpoint_workspace():
-                files, checkpoint = await self._checkpoint_workspace(
+                files, checkpoint = await self._checkpoint_workspace_safe(
                     session,
                     agent_id,
                     email,
                     todos,
                     responses,
+                    emit_event,
                 )
                 await emit_event({
                     "type": "workspace_checkpoint",

@@ -298,6 +298,98 @@ class AgentPreviewTests(unittest.IsolatedAsyncioTestCase):
                     {"id": "checkpoint"},
                 )
 
+    async def test_blocked_upload_does_not_abort_the_agent_loop(self):
+        # Supabase Storage sits behind a WAF that can reject an upload with
+        # an HTML block page; the checkpoint must degrade to a warning event
+        # and the previous snapshot instead of stopping the run.
+        manager = AgentManager(None, None)
+        responses = {"workspace_snapshot": {"id": "previous-checkpoint"}}
+
+        async def blocked_checkpoint(*_args, **_kwargs):
+            raise AgentWorkflowError(
+                "Could not persist agent workspace: Supabase upload failed"
+            )
+
+        async def local_files(*_args):
+            return ["kept.txt", "subdir/"]
+
+        async def failing_list(*_args):
+            raise AgentWorkflowError("Could not list files in the agent workspace")
+
+        manager._checkpoint_workspace = blocked_checkpoint
+        manager._list_workspace = local_files
+        events = []
+
+        async def emit(event):
+            events.append(event)
+
+        files, checkpoint = await manager._checkpoint_workspace_safe(
+            object(),
+            "agent-one",
+            "user@example.test",
+            [],
+            responses,
+            emit,
+        )
+
+        self.assertEqual(files, ["kept.txt"])
+        self.assertEqual(checkpoint, {"id": "previous-checkpoint"})
+        self.assertEqual(
+            [event["type"] for event in events],
+            ["workspace_checkpoint_failed"],
+        )
+        self.assertEqual(
+            responses["workspace_snapshot"],
+            {"id": "previous-checkpoint"},
+        )
+
+        # Even a failing local listing must not re-raise.
+        manager._list_workspace = failing_list
+        files, checkpoint = await manager._checkpoint_workspace_safe(
+            object(),
+            "agent-one",
+            "user@example.test",
+            [],
+            responses,
+            emit,
+        )
+        self.assertEqual(files, [])
+        self.assertEqual(checkpoint, {"id": "previous-checkpoint"})
+
+    async def test_blocked_upload_keeps_local_workspace_for_retry(self):
+        manager = AgentManager(None, None)
+        project = {
+            "id": "agent-one",
+            "title": "Agent",
+            "todos": [],
+            "responses": None,
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch("agents.manager.WORKSPACES_DIR", Path(temp_dir) / "workspaces"):
+                workspace = manager._workspace_path("agent-one")
+                (workspace / "unsaved.txt").write_text("work", encoding="utf-8")
+                manager._get_project = lambda *_args: project
+
+                @asynccontextmanager
+                async def fake_session(*_args, **_kwargs):
+                    yield object()
+
+                async def blocked_checkpoint(*_args, **_kwargs):
+                    raise AgentWorkflowError(
+                        "Could not persist agent workspace: Supabase upload failed"
+                    )
+
+                manager._mcp_session = fake_session
+                manager._checkpoint_workspace = blocked_checkpoint
+                saved = await manager._checkpoint_and_clear_workspace(
+                    "agent-one",
+                    "user@example.test",
+                )
+
+                self.assertIsNone(saved)
+                # The unsaved work stays on disk for the next checkpoint.
+                self.assertTrue((workspace / "unsaved.txt").exists())
+
     def test_context_budget_removes_complete_old_tool_rounds(self):
         messages = [
             {"role": "system", "content": "system"},
