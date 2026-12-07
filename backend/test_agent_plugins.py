@@ -24,12 +24,15 @@ from unittest.mock import AsyncMock, patch
 from fastapi import HTTPException
 
 from agents.manager import AGENT_PLUGIN_IDS, AgentManager, WORKSPACES_DIR
+from agents.local_preview import LocalPreviewManager
 
 
 def _manager_without_init():
     """An AgentManager instance that skipped heavy __init__ dependencies."""
     manager = object.__new__(AgentManager)
     manager._agent_locks = {}
+    manager._active_runs = {}
+    manager.local_previews = LocalPreviewManager()
     return manager
 
 

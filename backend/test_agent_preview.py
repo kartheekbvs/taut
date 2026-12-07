@@ -13,6 +13,7 @@ import httpx
 from fastapi import HTTPException
 
 from agents.manager import AgentManager, AgentWorkflowError
+from agents import manager as agents_manager_module
 from agents.planner import AgentPlanner
 from agents.context import (
     AGENT_CONTEXT_WINDOW_TOKENS,
@@ -1898,6 +1899,113 @@ class AgentPreviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(emitted[0]["todos"][0]["status"], "cancelled")
         self.assertEqual(emitted[0]["messages"][-1]["content"], "Stopped by user")
         self.assertFalse(manager._is_agent_running("agent-1"))
+
+
+class WorkspaceLruTests(unittest.IsolatedAsyncioTestCase):
+    """Local workspaces are an LRU cache capped at MAX_LOCAL_WORKSPACES."""
+
+    @staticmethod
+    def _remaining(temp_dir):
+        workspaces = Path(temp_dir) / "workspaces"
+        return sorted(
+            entry.name for entry in workspaces.iterdir() if entry.is_dir()
+        )
+
+    def test_sixth_workspace_evicts_the_least_recently_used(self):
+        manager = AgentManager(None, None)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch("agents.manager.WORKSPACES_DIR", Path(temp_dir) / "workspaces"):
+                for index in range(5):
+                    workspace = manager._workspace_path(f"agent-{index}")
+                    (workspace / "file.txt").write_text("data", encoding="utf-8")
+                    stamp = 2000 + index
+                    os.utime(workspace, (stamp, stamp))
+                manager._workspace_path("agent-five")
+
+                self.assertEqual(
+                    self._remaining(temp_dir),
+                    [
+                        "agent-1",
+                        "agent-2",
+                        "agent-3",
+                        "agent-4",
+                        "agent-five",
+                    ],
+                )
+
+    async def test_running_agents_are_never_evicted(self):
+        manager = AgentManager(None, None)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch("agents.manager.WORKSPACES_DIR", Path(temp_dir) / "workspaces"):
+                for index in range(5):
+                    workspace = manager._workspace_path(f"agent-{index}")
+                    (workspace / "file.txt").write_text("data", encoding="utf-8")
+                    stamp = 2000 + index
+                    os.utime(workspace, (stamp, stamp))
+                # The oldest workspace belongs to an agent that is running.
+                manager._active_runs["agent-0"] = asyncio.current_task()
+                manager._workspace_path("agent-five")
+
+                self.assertEqual(
+                    self._remaining(temp_dir),
+                    [
+                        "agent-0",
+                        "agent-2",
+                        "agent-3",
+                        "agent-4",
+                        "agent-five",
+                    ],
+                )
+
+    def test_prune_local_workspaces_evicts_owned_beyond_the_limit(self):
+        manager = AgentManager(None, None)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch("agents.manager.WORKSPACES_DIR", Path(temp_dir) / "workspaces"):
+                names = ("mine-a", "mine-b", "mine-c", "theirs-a")
+                for index, name in enumerate(names):
+                    workspace = manager._workspace_path(name)
+                    (workspace / "file.txt").write_text("data", encoding="utf-8")
+                    stamp = 2000 + index
+                    os.utime(workspace, (stamp, stamp))
+                manager._owned_agent_ids = lambda _email: {
+                    "mine-a",
+                    "mine-b",
+                    "mine-c",
+                }
+                result = manager.prune_local_workspaces(
+                    "user@example.test",
+                    max_workspaces=1,
+ )
+
+                self.assertEqual(result["evicted"], ["mine-a", "mine-b"])
+                self.assertEqual(result["remaining"], 1)
+                self.assertEqual(result["max_local"], 1)
+                # Other users' workspaces are never touched.
+                self.assertIn("theirs-a", self._remaining(temp_dir))
+                self.assertIn("mine-c", self._remaining(temp_dir))
+
+    def test_list_local_workspaces_reports_owned_entries(self):
+        manager = AgentManager(None, None)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch("agents.manager.WORKSPACES_DIR", Path(temp_dir) / "workspaces"):
+                for name in ("mine-a", "theirs-a"):
+                    workspace = manager._workspace_path(name)
+                    (workspace / "file.txt").write_text("data", encoding="utf-8")
+                manager._owned_agent_ids = lambda _email: {"mine-a"}
+                manager._protected_workspace_agents = lambda: {"mine-a"}
+
+                result = manager.list_local_workspaces("user@example.test")
+
+                self.assertEqual(
+                    result["max_local"],
+                    agents_manager_module.MAX_LOCAL_WORKSPACES,
+                )
+                self.assertEqual(len(result["workspaces"]), 1)
+                entry = result["workspaces"][0]
+                self.assertEqual(entry["agent_id"], "mine-a")
+                self.assertEqual(entry["bytes"], 4)
+                self.assertTrue(entry["protected"])
+                self.assertTrue(entry["last_used"])
 
 
 if __name__ == "__main__":

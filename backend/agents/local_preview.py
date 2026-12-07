@@ -275,6 +275,14 @@ class LocalPreviewManager:
             return None
         return running
 
+    def active_agent_ids(self):
+        """Agent ids with a live local preview process (workspace in use)."""
+        return [
+            agent_id
+            for agent_id in list(self._processes)
+            if self._active_process(agent_id) is not None
+        ]
+
     def get_port(self, agent_id):
         running = self._active_process(agent_id)
         return running["port"] if running else None

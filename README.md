@@ -133,6 +133,22 @@ running, TAUT checkpoints the workspace and removes its local directory. The
 next operation restores it from Supabase; the Files tab reads the saved copy.
 These local workspaces are ignored by Git.
 
+Local workspaces are a least-recently-used cache capped at five directories
+(`TAUT_MAX_LOCAL_WORKSPACES`): when a sixth agent loads its workspace, the
+oldest non-running one is evicted, and a startup sweep drops the stale ones
+left behind by crashed runs. Because every checkpoint lives in Supabase, an
+evicted agent's workspace is simply restored on its next run. Workspaces of
+running agents, in-flight operations, and live local previews are never
+evicted. `GET /api/workspaces` lists the user's cached workspaces (size, last
+use, whether protected), and `POST /api/workspaces/prune` evicts the user's
+least-recently-used workspaces beyond `{"max_workspaces": n}` (the instance
+default when omitted, everything unused when 0).
+
+A checkpoint whose Supabase upload is rejected (for example by a WAF block
+page) no longer stops the agent run: the loop logs the failure, emits a
+`workspace_checkpoint_failed` event, keeps the previous snapshot, and retries
+on the next mutation, while the finished work stays in the local workspace.
+
 The existing **Send** flow plans and executes the full request. For separate
 task control, `POST /api/agents/{agent_id}/plan` stores a plan without running
 it, and `POST /api/agents/{agent_id}/tasks/{task_id}/run` streams one selected

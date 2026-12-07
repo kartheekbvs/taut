@@ -107,6 +107,18 @@ app = FastAPI()
 app.mount("/css", StaticFiles(directory=FRONTEND_DIR / "css"), name="css")
 
 
+@app.on_event("startup")
+async def sweep_stale_local_workspaces():
+    """Drop local workspaces left behind beyond the LRU cap.
+
+    Local workspaces are only a cache of the Supabase checkpoints, so a
+    long-lived instance must not accumulate every project's workspace on
+    disk; the sweep keeps the newest ones and the rest is restored from
+    Supabase on each agent's next run.
+    """
+    agent_manager.sweep_local_workspaces()
+
+
 def agent_event_stream(run_operation):
     async def stream_events():
         queue = asyncio.Queue()
@@ -840,6 +852,46 @@ async def save_agent_plugins(
         raise HTTPException(status_code=401, detail="Not authenticated")
     try:
         return await agent_manager.save_plugins(agent_id, email, req.plugins)
+    except (AgentWorkflowError, WorkspaceStorageError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+class WorkspacePruneRequest(BaseModel):
+    max_workspaces: int | None = None
+
+
+@app.get("/api/workspaces")
+async def list_local_workspaces(request: Request):
+    """Health view of this user's local workspace cache on the server."""
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    try:
+        return agent_manager.list_local_workspaces(email)
+    except (AgentWorkflowError, WorkspaceStorageError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post("/api/workspaces/prune")
+async def prune_local_workspaces(
+    request: Request,
+    req: WorkspacePruneRequest | None = None,
+):
+    """Drop this user's least-recently-used local workspaces.
+
+    Local workspaces are a cache of the Supabase checkpoints: eviction
+    removes only the on-disk copy, and any evicted agent's workspace is
+    restored from its checkpoint on the next run. Keeps the newest
+    ``max_workspaces`` (the instance-wide default when omitted, everything
+    unused when 0); workspaces of running agents and live previews are
+    never evicted.
+    """
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    max_workspaces = req.max_workspaces if req is not None else None
+    try:
+        return agent_manager.prune_local_workspaces(email, max_workspaces)
     except (AgentWorkflowError, WorkspaceStorageError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 

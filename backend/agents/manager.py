@@ -64,6 +64,17 @@ AGENT_PLUGIN_IDS = catalog_plugin_ids()
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 WORKSPACES_DIR = BACKEND_DIR / "workspaces"
 PREVIEW_IDLE_TIMEOUT_SECONDS = 10 * 60
+
+
+def _max_local_workspaces() -> int:
+    """Local workspace cache cap (least-recently-used are evicted beyond it)."""
+    try:
+        return max(1, int(os.getenv("TAUT_MAX_LOCAL_WORKSPACES", "5")))
+    except (TypeError, ValueError):
+        return 5
+
+
+MAX_LOCAL_WORKSPACES = _max_local_workspaces()
 logger = logging.getLogger(__name__)
 
 
@@ -87,8 +98,16 @@ class AgentManager:
         self._preview_activity: dict[str, float] = {}
         self._preview_idle_tasks: dict[str, asyncio.Task] = {}
 
-    @staticmethod
-    def _workspace_path(agent_id: str, *, create: bool = True):
+    def sweep_local_workspaces(self) -> list[str]:
+        """Startup cleanup: keep only the newest local workspaces.
+
+        Called once when the server boots; at that point no runs or
+        previews are active, so the least-recently-used directories beyond
+        the cap are simply dropped (their checkpoints live in Supabase).
+        """
+        return self._evict_stale_local_workspaces()
+
+    def _workspace_path(self, agent_id: str, *, create: bool = True):
         if not isinstance(agent_id, str) or not re.fullmatch(
             r"[A-Za-z0-9_-]{1,128}",
             agent_id,
@@ -101,7 +120,179 @@ class AgentManager:
             raise AgentWorkflowError("Agent workspace path is outside the workspace root")
         if create:
             workspace.mkdir(parents=True, exist_ok=True)
+            self._touch_local_workspace(workspace)
+            self._evict_stale_local_workspaces(keep=agent_id)
         return workspace
+
+    @staticmethod
+    def _touch_local_workspace(workspace: Path):
+        """Mark a workspace as most recently used (directory mtime)."""
+        try:
+            os.utime(workspace, None)
+        except OSError:
+            pass
+
+    def _protected_workspace_agents(self) -> set[str]:
+        """Agents whose local workspace is in use and must not be evicted."""
+        protected = {
+            agent_id
+            for agent_id, lock in self._agent_locks.items()
+            if lock.locked()
+        }
+        protected.update(
+            agent_id
+            for agent_id, task in self._active_runs.items()
+            if task is not None and not task.done()
+        )
+        protected.update(self.local_previews.active_agent_ids())
+        return protected
+
+    def _evict_lru_workspaces(
+        self,
+        *,
+        limit: int,
+        keep: str | None = None,
+        only_agent_ids: set[str] | None = None,
+    ) -> list[str]:
+        """Evict least-recently-used local workspaces beyond the limit.
+
+        Local workspaces are only a cache: every checkpoint lives in
+        Supabase and any evicted agent's workspace is restored from it on
+        the next use, so eviction never loses work. Workspaces of running
+        agents, in-flight operations, and live local previews are kept.
+        """
+        try:
+            entries = [
+                entry
+                for entry in WORKSPACES_DIR.iterdir()
+                if entry.is_dir()
+                and (only_agent_ids is None or entry.name in only_agent_ids)
+            ]
+        except OSError:
+            return []
+        protected = self._protected_workspace_agents()
+        if keep is not None:
+            protected.add(keep)
+        excess = len(entries) - limit
+        if excess <= 0:
+            return []
+
+        def used_at(entry: Path) -> float:
+            try:
+                return entry.stat().st_mtime
+            except OSError:
+                return 0.0
+
+        evicted = []
+        for entry in sorted(
+            (entry for entry in entries if entry.name not in protected),
+            key=used_at,
+        ):
+            if excess <= 0:
+                break
+            try:
+                shutil.rmtree(entry)
+            except OSError as exc:
+                logger.warning(
+                    "Could not evict stale workspace %s: %s", entry.name, exc
+                )
+                continue
+            evicted.append(entry.name)
+            excess -= 1
+        if evicted:
+            logger.info("Evicted stale agent workspaces: %s", ", ".join(evicted))
+        return evicted
+
+    def _evict_stale_local_workspaces(self, keep: str | None = None) -> list[str]:
+        """Keep the newest MAX_LOCAL_WORKSPACES local workspaces on disk."""
+        return self._evict_lru_workspaces(limit=MAX_LOCAL_WORKSPACES, keep=keep)
+
+    def _owned_agent_ids(self, email: str) -> set[str]:
+        """Agent ids belonging to this user's email."""
+        result = (
+            self.db.table("taut_projects")
+            .select("id")
+            .eq("email", email)
+            .execute()
+        )
+        return {row["id"] for row in (result.data or []) if row.get("id")}
+
+    def list_local_workspaces(self, email: str):
+        """Local workspace cache entries owned by this user."""
+        owned = self._owned_agent_ids(email)
+        protected = self._protected_workspace_agents()
+        try:
+            entries = [
+                entry
+                for entry in WORKSPACES_DIR.iterdir()
+                if entry.is_dir() and entry.name in owned
+            ]
+        except OSError:
+            entries = []
+        workspaces = []
+        for entry in entries:
+            try:
+                stat = entry.stat()
+            except OSError:
+                continue
+            workspaces.append(
+                {
+                    "agent_id": entry.name,
+                    "bytes": self._workspace_bytes(entry),
+                    "last_used": datetime.fromtimestamp(
+                        stat.st_mtime, tz=timezone.utc
+                    ).isoformat(),
+                    "protected": entry.name in protected,
+                }
+            )
+        workspaces.sort(key=lambda item: item["last_used"], reverse=True)
+        return {
+            "max_local": MAX_LOCAL_WORKSPACES,
+            "workspaces": workspaces,
+        }
+
+    def prune_local_workspaces(self, email: str, max_workspaces: int | None = None):
+        """Evict this user's least-recently-used local workspaces.
+
+        Keeps the newest `max_workspaces` (the instance-wide default when
+        None, everything unused when 0); protected workspaces are never
+        evicted. Evicted workspaces are restored from their Supabase
+        checkpoint on the agent's next run.
+        """
+        limit = (
+            MAX_LOCAL_WORKSPACES
+            if max_workspaces is None
+            else max(0, int(max_workspaces))
+        )
+        owned = self._owned_agent_ids(email)
+        evicted = self._evict_lru_workspaces(
+            limit=limit,
+            only_agent_ids=owned,
+        )
+        try:
+            remaining = sum(
+                1
+                for entry in WORKSPACES_DIR.iterdir()
+                if entry.is_dir() and entry.name in owned
+            )
+        except OSError:
+            remaining = 0
+        return {
+            "evicted": evicted,
+            "remaining": remaining,
+            "max_local": limit,
+        }
+
+    @staticmethod
+    def _workspace_bytes(entry: Path) -> int:
+        total = 0
+        for path in entry.rglob("*"):
+            try:
+                if path.is_file():
+                    total += path.stat().st_size
+            except OSError:
+                continue
+        return total
 
     def _clear_local_workspace(self, agent_id: str):
         workspace = self._workspace_path(agent_id, create=False)
