@@ -535,6 +535,9 @@
                                 agent_selected_files.get(agent_id) || []
                             );
                         }
+                        noteWorkspaceCheckpoint(agent_id, event.checkpoint);
+                    } else if (event.type === "workspace_checkpoint_failed") {
+                        noteWorkspaceCheckpoint(agent_id, null);
                     } else if (event.type === "stopped") {
                         stopped = true;
                         if (current_agent_id === agent_id) {
@@ -872,6 +875,9 @@
                             document.getElementById("agent-run-status").textContent =
                                 "Workspace checkpoint saved.";
                         }
+                        noteWorkspaceCheckpoint(agent_id, event.checkpoint);
+                    } else if (event.type === "workspace_checkpoint_failed") {
+                        noteWorkspaceCheckpoint(agent_id, null);
                     } else if (event.type === "preview_started") {
                         agent_previews.set(agent_id, event.preview);
                         if (current_agent_id === agent_id) {
@@ -1038,6 +1044,9 @@
                             agent_selected_files.get(agent_id) || []
                         );
                     }
+                    noteWorkspaceCheckpoint(agent_id, event.checkpoint);
+                } else if (event.type === "workspace_checkpoint_failed") {
+                    noteWorkspaceCheckpoint(agent_id, null);
                 } else if (event.type === "preview_started") {
                     agent_previews.set(agent_id, event.preview);
                     if (current_agent_id === agent_id) {
@@ -2030,6 +2039,16 @@
             }
         }
 
+        function noteWorkspaceCheckpoint(agent_id, checkpoint)
+        {
+            // A null checkpoint means the cloud upload failed (for example a
+            // WAF block on Supabase). The server keeps the workspace locally
+            // and retries on the next checkpoint, so the run keeps going.
+            if (checkpoint || current_agent_id !== agent_id) return;
+            document.getElementById("agent-run-status").textContent =
+                "Workspace kept locally; cloud sync failed and will retry.";
+        }
+
         async function createAgentCheckpoint()
         {
             if (!current_agent_id) return;
@@ -2050,7 +2069,9 @@
                         result.files,
                         agent_selected_files.get(agent_id) || []
                     );
-                    status.textContent = "Workspace checkpoint saved.";
+                    status.textContent = result.persisted === false
+                        ? "Workspace kept locally; cloud sync failed and will retry."
+                        : "Workspace checkpoint saved.";
                 }
             } catch (error) {
                 if (current_agent_id === agent_id) {

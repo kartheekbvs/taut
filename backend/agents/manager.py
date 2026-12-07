@@ -1030,11 +1030,16 @@ class AgentManager:
         lives in the local workspace, so a persistence failure must not
         stop the run: report it, keep the previous snapshot, and let the
         next checkpoint retry the upload.
+
+        Returns ``(files, checkpoint)``. ``checkpoint`` is None when nothing
+        new was persisted; ``responses['workspace_snapshot']`` keeps the
+        previous snapshot in that case.
         """
         try:
-            return await self._checkpoint_workspace(
+            checkpoint, files = await self._checkpoint_workspace(
                 session, agent_id, email, todos, responses
             )
+            return files, checkpoint
         except (AgentWorkflowError, WorkspaceStorageError) as exc:
             logger.warning(
                 "Workspace checkpoint failed for agent %s; keeping the "
@@ -1057,7 +1062,7 @@ class AgentManager:
                 ]
             except (AgentWorkflowError, McpError):
                 files = []
-            return files, responses.get("workspace_snapshot")
+            return files, None
 
     @staticmethod
     def _tool_text(result):
@@ -1345,11 +1350,23 @@ class AgentManager:
             todos = self._load_todos(project)
             responses = self._load_responses(project)
             checkpoint = responses.get("workspace_snapshot")
-            files = (
-                await self.workspace_storage.list_files(agent_id, checkpoint)
-                if checkpoint
-                else []
-            )
+            if checkpoint:
+                try:
+                    files = await self.workspace_storage.list_files(
+                        agent_id,
+                        checkpoint,
+                    )
+                except WorkspaceStorageError as exc:
+                    # Opening a running agent must survive a storage outage;
+                    # the file list is cosmetic until the next checkpoint.
+                    logger.warning(
+                        "Could not list workspace files for '%s': %s",
+                        agent_id,
+                        exc,
+                    )
+                    files = []
+            else:
+                files = []
             return self._state_response(
                 project,
                 todos,
@@ -1398,7 +1415,17 @@ class AgentManager:
         checkpoint = responses.get("workspace_snapshot")
 
         if checkpoint:
-            files = await self.workspace_storage.list_files(agent_id, checkpoint)
+            try:
+                files = await self.workspace_storage.list_files(agent_id, checkpoint)
+            except WorkspaceStorageError as exc:
+                # Same best-effort rule: a blocked manifest download must
+                # not break opening the agent or stop the running loop.
+                logger.warning(
+                    "Could not list workspace files for '%s': %s",
+                    agent_id,
+                    exc,
+                )
+                files = []
             workspace = self._workspace_path(agent_id, create=False)
             if not responses.get("preview") and workspace.exists():
                 saved = await self._checkpoint_and_clear_workspace(agent_id, email)
@@ -1407,31 +1434,24 @@ class AgentManager:
                     files = saved["files"]
                     responses["workspace_snapshot"] = checkpoint
         else:
+            # Opening an agent whose workspace was never persisted: persist
+            # it best effort. A blocked upload (Cloudflare 403 on Supabase)
+            # must not 502 the openAgent call and stop the loop - keep the
+            # local workspace and let the next checkpoint retry the upload.
             async with self._mcp_session(
                 agent_id,
                 responses,
                 restore_workspace=False,
             ) as session:
-                contents = await self._workspace_contents(session)
-            try:
-                checkpoint = await self.workspace_storage.create_checkpoint(
+                files, checkpoint = await self._checkpoint_workspace_safe(
+                    session,
                     agent_id,
-                    contents,
-                    None,
+                    email,
+                    todos,
+                    responses,
                 )
-            except WorkspaceStorageError as exc:
-                raise AgentWorkflowError(
-                    f"Could not persist agent workspace: {exc}"
-                ) from exc
-            responses["workspace_snapshot"] = checkpoint
-            self._append_event(
-                responses,
-                "workspace_checkpoint",
-                checkpoint,
-            )
-            self._save_state(agent_id, email, todos, responses)
-            files = await self.workspace_storage.list_files(agent_id, checkpoint)
-            self._clear_local_workspace(agent_id)
+            if checkpoint is not None:
+                self._clear_local_workspace(agent_id)
 
         return self._state_response(
             project,
@@ -1744,17 +1764,22 @@ class AgentManager:
         project = self._get_project(agent_id, email)
         todos = self._load_todos(project)
         responses = self._load_responses(project)
-        try:
-            async with self._mcp_session(agent_id, responses) as session:
-                checkpoint, files = await self._checkpoint_workspace(
-                    session,
-                    agent_id,
-                    email,
-                    todos,
-                    responses,
-                )
-        except WorkspaceStorageError as exc:
-            raise AgentWorkflowError(f"Could not persist agent workspace: {exc}") from exc
+        async with self._mcp_session(agent_id, responses) as session:
+            files, checkpoint = await self._checkpoint_workspace_safe(
+                session,
+                agent_id,
+                email,
+                todos,
+                responses,
+            )
+        if checkpoint is None:
+            # The upload failed and was reported as an event; keep the
+            # local workspace so the next checkpoint retries it.
+            return {
+                "checkpoint": None,
+                "files": files,
+                "persisted": False,
+            }
         if not responses.get("preview"):
             self._clear_local_workspace(agent_id)
         return {"checkpoint": checkpoint, "files": files}

@@ -334,7 +334,9 @@ class AgentPreviewTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(files, ["kept.txt"])
-        self.assertEqual(checkpoint, {"id": "previous-checkpoint"})
+        # No new checkpoint was persisted, so None is returned (the previous
+        # snapshot stays in responses["workspace_snapshot"]).
+        self.assertIsNone(checkpoint)
         self.assertEqual(
             [event["type"] for event in events],
             ["workspace_checkpoint_failed"],
@@ -355,7 +357,7 @@ class AgentPreviewTests(unittest.IsolatedAsyncioTestCase):
             emit,
         )
         self.assertEqual(files, [])
-        self.assertEqual(checkpoint, {"id": "previous-checkpoint"})
+        self.assertIsNone(checkpoint)
 
     async def test_blocked_upload_keeps_local_workspace_for_retry(self):
         manager = AgentManager(None, None)
