@@ -179,6 +179,7 @@
                 <div class="tab-panel" id="panel-agent-files">
                     <div class="window-body">
                         <button type="button" onclick="createAgentCheckpoint()">Save checkpoint</button>
+                        <button type="button" id="agent-files-download" onclick="downloadAgentWorkspaceZip()" disabled>Download all as ZIP</button>
                         <div class="agent-file-tree" id="agent-files"></div>
                         <section class="agent-file-preview" aria-live="polite">
                             <h3 id="agent-file-preview-title">File preview</h3>
@@ -1916,6 +1917,10 @@
         {
             const container = document.getElementById("agent-files");
             container.replaceChildren();
+            const downloadButton = document.getElementById("agent-files-download");
+            if (downloadButton) {
+                downloadButton.disabled = !files.some(path => !path.endsWith("/"));
+            }
             if (!files.length) {
                 container.textContent = "Workspace is empty.";
                 return;
@@ -2076,6 +2081,38 @@
             } catch (error) {
                 if (current_agent_id === agent_id) {
                     status.textContent = error.message || "Could not save checkpoint";
+                }
+            }
+        }
+
+        async function downloadAgentWorkspaceZip()
+        {
+            if (!current_agent_id) return;
+            const agent_id = current_agent_id;
+            const status = document.getElementById("agent-run-status");
+            status.textContent = "Preparing workspace ZIP...";
+            try {
+                const response = await fetch(
+                    `/api/agents/${encodeURIComponent(agent_id)}/files.zip`
+                );
+                if (!response.ok) {
+                    throw new Error(await getErrorMessage(response, "Could not download workspace ZIP"));
+                }
+                const disposition = response.headers.get("content-disposition") || "";
+                const match = disposition.match(/filename="?([^";]+)"?/i);
+                const blob = await response.blob();
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement("a");
+                link.href = url;
+                link.download = match ? match[1] : `${agent_id}-workspace.zip`;
+                document.body.append(link);
+                link.click();
+                link.remove();
+                URL.revokeObjectURL(url);
+                if (current_agent_id === agent_id) status.textContent = "Workspace ZIP downloaded.";
+            } catch (error) {
+                if (current_agent_id === agent_id) {
+                    status.textContent = error.message || "Could not download workspace ZIP";
                 }
             }
         }

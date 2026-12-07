@@ -612,6 +612,24 @@ async def get_agent_checkpoint_file(
         media_type=mimetypes.guess_type(path)[0] or "application/octet-stream",
     )
 
+@app.get("/api/agents/{agent_id}/files.zip")
+async def download_agent_workspace_zip(agent_id: str, request: Request):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    try:
+        archive, filename = await agent_manager.download_workspace_zip(agent_id, email)
+    except (AgentWorkflowError, WorkspaceStorageError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return Response(
+        content=archive,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Content-Length": str(len(archive)),
+        },
+    )
+
 @app.post("/api/agents/{agent_id}/preview/auto")
 async def ensure_agent_preview(agent_id: str, request: Request):
     email = request.session.get("email")

@@ -296,6 +296,16 @@ class WorkspaceStorage:
             return None
         return await self._read_verified_bytes(path, entry)
 
+    async def read_all_files(self, agent_id: str, checkpoint: dict | None):
+        """Return {path: bytes} for every file of a workspace snapshot."""
+        if not checkpoint:
+            return {}
+        manifest = await self._download_manifest(agent_id, checkpoint)
+        return {
+            path: await self._read_verified_bytes(path, entry)
+            for path, entry in manifest["files"].items()
+        }
+
     async def _read_verified_bytes(self, path: str, entry: dict):
         content = await asyncio.to_thread(self._download, entry["object_key"])
         if hashlib.sha256(content).hexdigest() != entry["sha256"]:

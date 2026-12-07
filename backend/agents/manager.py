@@ -2,6 +2,7 @@ import asyncio
 import base64
 import binascii
 import difflib
+import io
 import json
 import logging
 import os
@@ -10,6 +11,7 @@ import re
 import shutil
 import sys
 import tempfile
+import zipfile
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1856,6 +1858,46 @@ class AgentManager:
         if content is None:
             raise HTTPException(status_code=404, detail="File not found")
         return content
+
+    async def download_workspace_zip(self, agent_id: str, email: str):
+        """Zip every file of the agent's saved workspace for download."""
+        async with self._agent_lock(agent_id):
+            return await self._download_workspace_zip(agent_id, email)
+
+    async def _download_workspace_zip(self, agent_id: str, email: str):
+        project = self._get_project(agent_id, email)
+        responses = self._load_responses(project)
+        checkpoint = responses.get("workspace_snapshot")
+        if not checkpoint:
+            raise HTTPException(
+                status_code=404,
+                detail="Workspace has no saved files yet",
+            )
+        try:
+            files = await self.workspace_storage.read_all_files(agent_id, checkpoint)
+        except WorkspaceStorageError as exc:
+            raise AgentWorkflowError(f"Could not read workspace files: {exc}") from exc
+        if not files:
+            raise HTTPException(
+                status_code=404,
+                detail="Workspace has no saved files yet",
+            )
+        archive = await asyncio.to_thread(self._build_workspace_zip, files)
+        return archive, self._workspace_zip_name(agent_id)
+
+    @staticmethod
+    def _build_workspace_zip(files: dict[str, bytes]):
+        """Pack {path: bytes} into a ZIP archive in a worker thread."""
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for path in sorted(files):
+                archive.writestr(path, files[path])
+        return buffer.getvalue()
+
+    @staticmethod
+    def _workspace_zip_name(agent_id: str):
+        safe = re.sub(r"[^A-Za-z0-9._-]+", "-", str(agent_id)).strip("-") or "workspace"
+        return f"{safe}-workspace.zip"
 
     @staticmethod
     def _uses_isolated_preview_runner():
