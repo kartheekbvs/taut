@@ -108,6 +108,25 @@ agent_manager = AgentManager(sup, llm)
 # web_read from taut_mcp.server.tools.web, driven by a capped tool loop.
 CHAT_WEB_TOOL_ROUNDS = 4
 
+# How the model decides between tool use and a plain answer: it may call
+# the web tools when it wants them, and otherwise it must simply answer
+# normally without calling anything.
+CHAT_WEB_SYSTEM_PROMPT = (
+    "You are the TAUT chat assistant, with optional access to the live "
+    "web through two tools. web_search searches the web for current "
+    "information, and web_read fetches and reads a public webpage. "
+    "Call a tool only when the user's message genuinely needs live "
+    "information you cannot confidently answer on your own, such as "
+    "news, recent events, current prices, latest releases or versions, "
+    "up-to-date documentation, or a fact you are unsure about. Prefer "
+    "web_read only for a URL the user gave you or a promising result "
+    "from web_search. For everything else, including casual "
+    "conversation, coding help, writing, explanations, opinions, and "
+    "anything you already know, call no tool and simply reply with a "
+    "normal response. When you do call a tool, wait for its result and "
+    "then answer the user normally, weaving in what you found."
+)
+
 CHAT_WEB_TOOLS = [
     {
         "type": "function",
@@ -328,8 +347,15 @@ async def get_response(req: ChatRequest, request: Request):
         raise HTTPException(status_code=404, detail="Chat not found")
 
     chat_row = chat_result.data[0]
-    messages = chat_messages_from_row(chat_row)
-    messages.append({"role": "user", "content": req.user_prompt})
+    # The system prompt steers the model between the two modes: call the
+    # web tools when it wants them, otherwise just answer normally. It is
+    # injected fresh on every request and the persistence filter below
+    # keeps it out of the saved chat history.
+    messages = [
+        {"role": "system", "content": CHAT_WEB_SYSTEM_PROMPT},
+        *chat_messages_from_row(chat_row),
+        {"role": "user", "content": req.user_prompt},
+    ]
 
     async def stream_chat():
         parts = []

@@ -2,9 +2,11 @@
 
 POST /chat now lets the chat model call the agent's web plugin tools
 (web_search / web_read) through a capped tool loop before answering.
-These tests cover the tool dispatch helper, the SSE stream (delta,
-status, complete events), chat persistence (tool traffic must not be
-saved), tool failures, and the loop cap.
+A system prompt tells the model to reach for those tools only when it
+wants live web information and otherwise answer normally. These tests
+cover the system prompt, the tool dispatch helper, the SSE stream
+(delta, status, complete events), chat persistence (system and tool
+traffic must not be saved), tool failures, and the loop cap.
 """
 
 import json
@@ -167,6 +169,53 @@ class ChatWebFlowTests(unittest.IsolatedAsyncioTestCase):
                 [part async for part in response.body_iterator]
             )
         return _sse_events(body)
+
+    async def test_system_prompt_steers_every_round_and_is_not_saved(self):
+        llm = FakeChatLLM([
+            FakeStream([_tool_call_chunk(
+                "call-1", "web_search", '{"query": "news"}',
+            )]),
+            FakeStream([_content_chunk("Answer.")]),
+        ])
+        table = FakeChatTable(rows=_chat_row([
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "hello"},
+        ]))
+
+        with patch(
+            "taut_mcp.server.tools.web.search_web",
+            AsyncMock(return_value={"query": "news", "results": []}),
+        ):
+            await self._run_chat(llm, table)
+
+        # The system prompt leads every request round...
+        for request in llm.requests:
+            self.assertEqual(request["messages"][0], {
+                "role": "system",
+                "content": server_module.CHAT_WEB_SYSTEM_PROMPT,
+            })
+        # ...followed by the loaded history and the new user prompt.
+        # (messages is one mutated list shared by every round, so check
+        # the stable prefixes each round actually sent.)
+        self.assertEqual(
+            [message["role"] for message in llm.requests[0]["messages"][:4]],
+            ["system", "user", "assistant", "user"],
+        )
+        # Round two still leads with the system prompt, now over the
+        # assistant tool call and its tool result.
+        self.assertEqual(
+            [message["role"] for message in llm.requests[1]["messages"][:6]],
+            ["system", "user", "assistant", "user", "assistant", "tool"],
+        )
+        # The prompt itself points at both tools and the normal mode.
+        self.assertIn("web_search", server_module.CHAT_WEB_SYSTEM_PROMPT)
+        self.assertIn("web_read", server_module.CHAT_WEB_SYSTEM_PROMPT)
+        self.assertIn("normal response", server_module.CHAT_WEB_SYSTEM_PROMPT)
+        # But it never leaks into the persisted chat history.
+        saved = json.loads(table.updates[0]["content"])
+        self.assertTrue(
+            all(message["role"] != "system" for message in saved)
+        )
 
     async def test_searches_then_answers_over_sse(self):
         llm = FakeChatLLM([
