@@ -212,6 +212,7 @@ async def home(request: Request):
     return FileResponse(FRONTEND_DIR / "index.html")
 
 @app.get("/dashboard")
+@app.get("/dashboard.html")
 async def dashboard_page(request: Request):
     if not request.session.get("email"):
         return FileResponse(FRONTEND_DIR / "auth.html")

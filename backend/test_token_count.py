@@ -317,5 +317,24 @@ class ExecutorUsageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(recorded, [])
 
 
+class DashboardPageRouteTests(unittest.TestCase):
+    def test_both_dashboard_paths_serve_the_page(self):
+        from fastapi.testclient import TestClient
+        from app.server import app
+
+        client = TestClient(app)
+        for path in ("/dashboard", "/dashboard.html"):
+            response = client.get(path)
+            self.assertEqual(
+                response.status_code,
+                200,
+                f"{path} should serve the dashboard page",
+            )
+            self.assertTrue(
+                response.headers.get("content-type", "").startswith("text/html"),
+                f"{path} should serve HTML",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
