@@ -211,15 +211,34 @@ async def home(request: Request):
         return FileResponse(FRONTEND_DIR / "auth.html")
     return FileResponse(FRONTEND_DIR / "index.html")
 
+@app.get("/dashboard")
+async def dashboard_page(request: Request):
+    if not request.session.get("email"):
+        return FileResponse(FRONTEND_DIR / "auth.html")
+    return FileResponse(FRONTEND_DIR / "dashboard.html")
+
 @app.get("/ping")
 async def ping():
     return {"status": "ok"}
 
 
 @app.get("/api/token_count")
-def dashboard():
-    token_count = sup.table("taut_projects").select("active_tokens").execute()
-    return {"token_count" : token_count}
+def token_count(request: Request):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    response = (
+        sup.table("taut_projects")
+        .select("active_tokens")
+        .eq("email", email)
+        .execute()
+    )
+    token_total = sum(
+        int(row.get("active_tokens") or 0)
+        for row in response.data or []
+        if isinstance(row, dict)
+    )
+    return {"token_count": token_total}
 @app.post("/chat")
 async def get_response(req: ChatRequest, request: Request):
     email = request.session.get("email")

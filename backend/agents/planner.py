@@ -27,6 +27,7 @@ class AgentPlanner:
         saved_plan: list[dict] | None = None,
         previous_outputs: list[dict] | None = None,
         github: dict | None = None,
+        on_usage=None,
     ):
         files = truncate_text(
             "\n".join(f"- {path}" for path in workspace_files)
@@ -136,6 +137,9 @@ class AgentPlanner:
             reasoning_effort=effort,
             on_retry=on_retry,
         )
+        usage = getattr(completion, "usage", None)
+        if on_usage is not None and usage is not None:
+            await on_usage(usage)
         content = completion.choices[0].message.content
         if not content:
             raise AgentPlanningError("Planner returned an empty plan")

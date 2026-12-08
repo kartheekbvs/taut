@@ -618,6 +618,65 @@ class AgentManager:
         if not result.data:
             raise HTTPException(status_code=404, detail="Agent not found")
 
+    def _record_token_usage(self, agent_id: str, email: str, usage) -> None:
+        """Best-effort bump of taut_projects.active_tokens for the dashboard.
+
+        Never raises: a usage counter must not break an agent run, so any
+        storage failure is only logged.
+        """
+        total = getattr(usage, "total_tokens", None)
+        if not total:
+            total = (
+                getattr(usage, "prompt_tokens", None) or 0
+            ) + (getattr(usage, "completion_tokens", None) or 0)
+        try:
+            total = int(total or 0)
+        except (TypeError, ValueError):
+            return
+        if total <= 0:
+            return
+        try:
+            current_row = (
+                self.db.table("taut_projects")
+                .select("active_tokens")
+                .eq("id", agent_id)
+                .eq("email", email)
+                .limit(1)
+                .execute()
+            )
+            current = 0
+            if current_row.data:
+                try:
+                    current = int(current_row.data[0].get("active_tokens") or 0)
+                except (TypeError, ValueError):
+                    current = 0
+            (
+                self.db.table("taut_projects")
+                .update({"active_tokens": current + total})
+                .eq("id", agent_id)
+                .eq("email", email)
+                .execute()
+            )
+        except Exception:
+            logger.warning(
+                "Could not update active tokens for agent '%s'",
+                agent_id,
+                exc_info=True,
+            )
+
+    def _token_usage_recorder(self, agent_id: str, email: str):
+        """Async callback that records LLM usage without blocking the loop."""
+        async def record(usage):
+            if usage is None:
+                return
+            await asyncio.to_thread(
+                self._record_token_usage,
+                agent_id,
+                email,
+                usage,
+            )
+        return record
+
     @staticmethod
     def _append_event(responses: dict, event_type: str, payload: dict):
         responses["events"].append({
@@ -1098,6 +1157,7 @@ class AgentManager:
         checkpoint_workspace,
         plan_state=None,
         github_connection=None,
+        record_token_usage=None,
     ):
         github_guidance = ""
         if github_connection:
@@ -1214,8 +1274,12 @@ class AgentManager:
             )
             content_parts = []
             tool_calls_by_index = {}
+            stream_usage = None
             try:
                 async for chunk in stream:
+                    usage = getattr(chunk, "usage", None)
+                    if usage is not None:
+                        stream_usage = usage
                     if not chunk.choices:
                         continue
                     delta = chunk.choices[0].delta
@@ -1243,6 +1307,8 @@ class AgentManager:
                             call["function"]["arguments"] += call_delta.function.arguments
             except asyncio.CancelledError:
                 raise
+            if record_token_usage is not None and stream_usage is not None:
+                await record_token_usage(stream_usage)
 
             assistant_content = "".join(content_parts)
             tool_calls = [
@@ -2406,6 +2472,7 @@ class AgentManager:
                     checkpoint_workspace,
                     todos,
                     github_connection=self._github_connection(responses),
+                    record_token_usage=self._token_usage_recorder(agent_id, email),
                 )
                 files, checkpoint = await checkpoint_workspace()
             except (AgentWorkflowError, APIError, McpError, ValueError) as exc:
@@ -2502,6 +2569,7 @@ class AgentManager:
                                 responses["task_outputs"].values()
                             ),
                             github=self._github_connection(responses),
+                            on_usage=self._token_usage_recorder(agent_id, email),
                         )
 
                 if not reused_saved_plan:
@@ -2848,6 +2916,7 @@ class AgentManager:
                             previous_outputs=list(
                                 responses["task_outputs"].values()
                             ),
+                            on_usage=self._token_usage_recorder(agent_id, email),
                         )
                     except AgentPlanningError as exc:
                         message = f"Could not create an agent plan: {exc}"
@@ -2950,6 +3019,7 @@ class AgentManager:
                             checkpoint_workspace,
                             todos,
                             github_connection=self._github_connection(responses),
+                            record_token_usage=self._token_usage_recorder(agent_id, email),
                         )
                         files, checkpoint = await checkpoint_workspace()
                     except (AgentWorkflowError, APIError, McpError, ValueError) as exc:
@@ -3333,6 +3403,7 @@ class AgentManager:
                     checkpoint_workspace,
                     todos,
                     github_connection=self._github_connection(responses),
+                    record_token_usage=self._token_usage_recorder(agent_id, email),
                 )
                 files, checkpoint = await checkpoint_workspace()
             except (AgentWorkflowError, APIError, McpError, ValueError) as exc:

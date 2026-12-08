@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>Your Works - TAUT</title>
+        <link rel="stylesheet" href="/css/styles.css">
+        <style>
+            main.dashboard {
+                flex-direction: column;
+                align-items: center;
+                justify-content: center;
+                gap: 18px;
+                text-align: center;
+            }
+            .dashboard-tokens {
+                font-size: 56px;
+                font-weight: bold;
+                color: #4da6ff;
+            }
+            .dashboard-hint {
+                color: #9a9a9a;
+                font-size: 14px;
+            }
+            .dashboard-return {
+                margin-top: 12px;
+                padding: 10px 22px;
+                background: #2f2f2f;
+                color: #4da6ff;
+                border: 1px solid #333;
+                border-radius: 6px;
+                text-decoration: none;
+                font-size: 15px;
+            }
+            .dashboard-return:hover {
+                background: #3a3a3a;
+            }
+            #token-status {
+                min-height: 18px;
+                font-size: 13px;
+                color: #ff7b72;
+            }
+        </style>
+    </head>
+    <body>
+        <header>
+            <h1>Your Works</h1>
+            <div class="login-box"><a href="/">Return to your agents</a></div>
+        </header>
+        <main class="dashboard">
+            <p>Your usage of tokens is :</p>
+            <h2 class="dashboard-tokens" id="tokens">0</h2>
+            <p class="dashboard-hint">Counts tokens your agents have used. Refreshes every 10 seconds.</p>
+            <p id="token-status" role="status" aria-live="polite"></p>
+            <a class="dashboard-return" href="/">Return</a>
+        </main>
+        <script>
+            async function updateTokenCount() {
+                const tokenElement = document.getElementById("tokens");
+                const status = document.getElementById("token-status");
+                try {
+                    const response = await fetch("/api/token_count");
+                    if (!response.ok) throw new Error("Could not load the token count");
+                    const data = await response.json();
+                    tokenElement.textContent = Number(
+                        data.token_count || 0
+                    ).toLocaleString();
+                    status.textContent = "";
+                } catch (error) {
+                    status.textContent = error.message || "Could not load the token count";
+                }
+            }
+
+            updateTokenCount();
+            setInterval(updateTokenCount, 10000);
+        </script>
+    </body>
+</html>
