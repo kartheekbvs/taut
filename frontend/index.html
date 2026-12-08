@@ -2334,10 +2334,21 @@
                 });
                 if (!response.ok) throw new Error(await getErrorMessage(response, "Could not send message"));
                 user.value = "";
+                let chat_status_shown = false;
                 await readAgentEventStream(response, event => {
                     if (event.type === "delta") {
+                        if (chat_status_shown) {
+                            assistantMessage.textContent = "";
+                            chat_status_shown = false;
+                        }
                         assistantMessage.textContent += event.text;
                         assistantMessage.scrollIntoView({block: "end"});
+                    } else if (event.type === "status") {
+                        if (event.text) {
+                            assistantMessage.textContent = event.text;
+                            chat_status_shown = true;
+                            assistantMessage.scrollIntoView({block: "end"});
+                        }
                     } else if (event.type === "error") {
                         throw new Error(event.message || "Chat response failed");
                     }

@@ -103,6 +103,74 @@ def chat_messages_from_row(row):
 
 llm = LLMClient()
 agent_manager = AgentManager(sup, llm)
+
+# The plain chat gets the agent's web plugin capability: web_search and
+# web_read from taut_mcp.server.tools.web, driven by a capped tool loop.
+CHAT_WEB_TOOL_ROUNDS = 4
+
+CHAT_WEB_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "web_search",
+            "description": (
+                "Search the live web for current facts, news, "
+                "documentation, or prices."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "max_results": {"type": "integer", "default": 5},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "web_read",
+            "description": (
+                "Fetch a public webpage URL and extract its readable text "
+                "content."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string"},
+                    "max_chars": {"type": "integer", "default": 8000},
+                },
+                "required": ["url"],
+            },
+        },
+    },
+]
+
+
+async def run_chat_web_tool(name: str, arguments: dict):
+    """Run one chat web tool call; raises ValueError for unknown tools."""
+    from taut_mcp.server.tools.web import read_webpage, search_web
+
+    if name == "web_search":
+        return await search_web(
+            arguments["query"],
+            max_results=arguments.get("max_results", 5),
+        )
+    if name == "web_read":
+        return await read_webpage(
+            arguments["url"],
+            max_chars=arguments.get("max_chars", 8000),
+        )
+    raise ValueError(f"Unknown chat web tool: {name}")
+
+
+def chat_tool_status(name: str) -> str:
+    if name == "web_search":
+        return "Searching the web..."
+    if name == "web_read":
+        return "Reading the webpage..."
+    return "Using the web..."
 app = FastAPI()
 app.mount("/css", StaticFiles(directory=FRONTEND_DIR / "css"), name="css")
 
@@ -266,23 +334,83 @@ async def get_response(req: ChatRequest, request: Request):
     async def stream_chat():
         parts = []
         try:
-            stream = await llm.create_completion(
-                model=llm.model,
-                messages=messages,
-                reasoning_effort=req.effort,
-                stream=True,
-            )
-            async for chunk in stream:
-                if not chunk.choices:
-                    continue
-                text = chunk.choices[0].delta.content
-                if text:
-                    parts.append(text)
-                    yield f"data: {json.dumps({'type': 'delta', 'text': text}, ensure_ascii=False)}\n\n"
+            # Give the chat the agent's web capability: the model may call
+            # web_search / web_read before it answers, over a small capped
+            # tool loop (a plain chat must never spin forever).
+            for _round in range(CHAT_WEB_TOOL_ROUNDS + 1):
+                stream = await llm.create_completion(
+                    model=llm.model,
+                    messages=messages,
+                    tools=CHAT_WEB_TOOLS,
+                    tool_choice="auto",
+                    reasoning_effort=req.effort,
+                    stream=True,
+                )
+                round_content = []
+                tool_calls_by_index = {}
+                async for chunk in stream:
+                    if not chunk.choices:
+                        continue
+                    delta = chunk.choices[0].delta
+                    if delta.content:
+                        text = delta.content
+                        parts.append(text)
+                        round_content.append(text)
+                        yield f"data: {json.dumps({'type': 'delta', 'text': text}, ensure_ascii=False)}\n\n"
+                    for call_delta in delta.tool_calls or []:
+                        call = tool_calls_by_index.setdefault(
+                            call_delta.index,
+                            {
+                                "id": "",
+                                "type": "function",
+                                "function": {"name": "", "arguments": ""},
+                            },
+                        )
+                        if call_delta.id:
+                            call["id"] = call_delta.id
+                        if call_delta.function and call_delta.function.name:
+                            call["function"]["name"] += call_delta.function.name
+                        if call_delta.function and call_delta.function.arguments:
+                            call["function"]["arguments"] += call_delta.function.arguments
+
+                tool_calls = [
+                    call for _, call in sorted(tool_calls_by_index.items())
+                ]
+                messages.append({
+                    "role": "assistant",
+                    "content": "".join(round_content) or None,
+                    **({"tool_calls": tool_calls} if tool_calls else {}),
+                })
+                if not tool_calls:
+                    break
+
+                for call in tool_calls:
+                    yield f"data: {json.dumps({'type': 'status', 'text': chat_tool_status(call['function']['name'])}, ensure_ascii=False)}\n\n"
+                    try:
+                        arguments = json.loads(call["function"]["arguments"])
+                        if not isinstance(arguments, dict):
+                            raise ValueError("Tool arguments must be a JSON object")
+                        result = await run_chat_web_tool(
+                            call["function"]["name"],
+                            arguments,
+                        )
+                    except Exception as exc:
+                        result = {"error": str(exc) or "The web tool failed"}
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": call["id"],
+                        "content": json.dumps(result, ensure_ascii=False)[:8000],
+                    })
+
             response_text = "".join(parts)
-            messages.append({"role": "assistant", "content": response_text})
+            persisted = [
+                {"role": message["role"], "content": message["content"]}
+                for message in messages
+                if message["role"] in {"user", "assistant"}
+                and message.get("content")
+            ]
             sup.table("taut_chats").update({
-                "content": json.dumps(messages, ensure_ascii=False),
+                "content": json.dumps(persisted, ensure_ascii=False),
             }).eq("chat_id", req.chat_id).eq("email", email).execute()
             yield f"data: {json.dumps({'type': 'complete'}, ensure_ascii=False)}\n\n"
         except asyncio.CancelledError:
