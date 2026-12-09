@@ -55,11 +55,43 @@
                 <!-- Panel 1: Chat Content -->
                 <div class="tab-panel active" id="panel-chat">
                     <div class="window-body">
+                        <div class="dev-notice" id="dev-notice" hidden>
+                            <p>Are you a developer? Use your own API key, base URL, and model name instead of TAUT's — for both the chat and the agents.</p>
+                            <div class="dev-notice-actions">
+                                <button type="button" onclick="showLlmSettings()">Configure</button>
+                                <button type="button" class="dev-notice-dismiss" onclick="dismissDevNotice()">Not now</button>
+                            </div>
+                        </div>
+                        <div class="llm-settings" id="llm-settings" hidden>
+                            <h3>Use your own LLM</h3>
+                            <p class="llm-settings-info">Every chat and agent request can run on your own provider instead of TAUT's API key and tokens: any OpenAI-compatible endpoint works. Your API key, base URL, and model name are stored only in this browser and attached to your requests — TAUT never saves them on the server.</p>
+                            <p class="llm-settings-status" id="llm-settings-status"></p>
+                            <form id="llm-settings-form" onsubmit="return saveLlmSettings(event)">
+                                <label>API key <input type="password" id="llm-api-key" placeholder="sk-..." autocomplete="off" /></label>
+                                <label>Base URL <input type="text" id="llm-base-url" placeholder="https://api.example.com/v1" autocomplete="off" /></label>
+                                <label>Model name <input type="text" id="llm-model" placeholder="gpt-4o-mini" autocomplete="off" /></label>
+                                <div class="llm-settings-buttons">
+                                    <button type="submit">Save</button>
+                                    <button type="button" onclick="clearLlmSettings()">Use TAUT default</button>
+                                    <button type="button" onclick="toggleLlmJsonMode()">Edit as JSON</button>
+                                </div>
+                            </form>
+                            <form id="llm-settings-json" hidden onsubmit="return saveLlmSettingsJson(event)">
+                                <label>Settings JSON
+                                    <textarea id="llm-json" spellcheck="false" placeholder='{"api_key": "sk-...", "base_url": "https://api.example.com/v1", "model": "gpt-4o-mini"}'></textarea>
+                                </label>
+                                <div class="llm-settings-buttons">
+                                    <button type="submit">Save JSON</button>
+                                    <button type="button" onclick="toggleLlmJsonMode()">Back to the form</button>
+                                </div>
+                            </form>
+                        </div>
                         <div class="chat-messages"></div>
                     </div>
                     <form class="chat-composer" method="post" enctype="multipart/form-data">
                         <div class="agent-composer-header">
                             <p id="chat-model-name"></p>
+                            <button type="button" class="llm-settings-toggle" onclick="showLlmSettings()">Custom model</button>
                         </div>
                         <textarea class="chat-input" id="user" name="user_prompt" placeholder="Enter your prompt"></textarea>
                         <select class="effort-select" id="effort" name="level">
@@ -510,7 +542,7 @@
                     `/api/agents/${encodeURIComponent(agent_id)}/plan`,
                     {
                         method: "POST",
-                        headers: {"Content-Type": "application/json"},
+                        headers: {"Content-Type": "application/json", ...llmHeaders()},
                         body: JSON.stringify({user_prompt: text, effort, plugins: agentPluginIds(agent_id)})
                     }
                 );
@@ -627,6 +659,124 @@
             await openAgent(agent.agent_id, agent.agent_name, new_element);
         }
 
+        function getLlmSettings()
+        {
+            try {
+                const settings = JSON.parse(localStorage.getItem("taut_llm_settings") || "null");
+                return settings && settings.api_key && settings.base_url
+                    ? settings
+                    : null;
+            } catch (error) {
+                return null;
+            }
+        }
+
+        function llmHeaders()
+        {
+            const settings = getLlmSettings();
+            if (!settings) return {};
+            const headers = {
+                "X-LLM-Api-Key": settings.api_key,
+                "X-LLM-Base-Url": settings.base_url,
+            };
+            if (settings.model) headers["X-LLM-Model"] = settings.model;
+            return headers;
+        }
+
+        function updateLlmSettingsUi()
+        {
+            const settings = getLlmSettings();
+            const notice = document.getElementById("dev-notice");
+            const status = document.getElementById("llm-settings-status");
+            if (notice) {
+                notice.hidden = !!(settings)
+                    || localStorage.getItem("taut_dev_notice_dismissed") === "1";
+            }
+            if (status) {
+                status.textContent = settings
+                    ? "Using your model: " + (settings.model || "(model not set)")
+                    : "Using the TAUT default model.";
+            }
+        }
+
+        function showLlmSettings()
+        {
+            const panel = document.getElementById("llm-settings");
+            if (!panel) return;
+            const settings = getLlmSettings() || {};
+            document.getElementById("llm-api-key").value = settings.api_key || "";
+            document.getElementById("llm-base-url").value = settings.base_url || "";
+            document.getElementById("llm-model").value = settings.model || "";
+            document.getElementById("llm-json").value = JSON.stringify({
+                api_key: settings.api_key || "",
+                base_url: settings.base_url || "",
+                model: settings.model || "",
+            }, null, 2);
+            panel.hidden = false;
+            updateLlmSettingsUi();
+        }
+
+        function dismissDevNotice()
+        {
+            const notice = document.getElementById("dev-notice");
+            if (notice) notice.hidden = true;
+            localStorage.setItem("taut_dev_notice_dismissed", "1");
+        }
+
+        function saveLlmSettings(event)
+        {
+            event.preventDefault();
+            const api_key = document.getElementById("llm-api-key").value.trim();
+            const base_url = document.getElementById("llm-base-url").value.trim();
+            const model = document.getElementById("llm-model").value.trim();
+            if (!api_key || !base_url) {
+                window.alert("API key and base URL are both required to use your own model.");
+                return false;
+            }
+            localStorage.setItem("taut_llm_settings", JSON.stringify({api_key, base_url, model}));
+            updateLlmSettingsUi();
+            agent_name();
+            return false;
+        }
+
+        function saveLlmSettingsJson(event)
+        {
+            event.preventDefault();
+            try {
+                const settings = JSON.parse(document.getElementById("llm-json").value);
+                if (!settings.api_key || !settings.base_url) {
+                    throw new Error("api_key and base_url are required");
+                }
+                localStorage.setItem("taut_llm_settings", JSON.stringify({
+                    api_key: String(settings.api_key),
+                    base_url: String(settings.base_url),
+                    model: String(settings.model || ""),
+                }));
+            } catch (error) {
+                window.alert("Invalid settings JSON: " + error.message);
+                return false;
+            }
+            updateLlmSettingsUi();
+            agent_name();
+            return false;
+        }
+
+        function clearLlmSettings()
+        {
+            localStorage.removeItem("taut_llm_settings");
+            updateLlmSettingsUi();
+            agent_name();
+        }
+
+        function toggleLlmJsonMode()
+        {
+            const form = document.getElementById("llm-settings-form");
+            const jsonForm = document.getElementById("llm-settings-json");
+            if (!form || !jsonForm) return;
+            form.hidden = !form.hidden;
+            jsonForm.hidden = !jsonForm.hidden;
+        }
+
         async function nameAgentFromPrompt(agent_id, prompt_text)
         {
             try {
@@ -634,7 +784,7 @@
                     `/api/create_agent_name/${encodeURIComponent(agent_id)}`,
                     {
                         method: "POST",
-                        headers: {"Content-Type": "application/json"},
+                        headers: {"Content-Type": "application/json", ...llmHeaders()},
                         body: JSON.stringify({user_prompt: prompt_text})
                     }
                 );
@@ -802,7 +952,7 @@
                 // Start the agent in the background — returns immediately.
                 const startResponse = await fetch("/agent/" + encodeURIComponent(agent_id), {
                     method: "POST",
-                    headers: {"Content-Type": "application/json"},
+                    headers: {"Content-Type": "application/json", ...llmHeaders()},
                     body: JSON.stringify({user_prompt: text, effort, plugins: agentPluginIds(agent_id)})
                 });
                 if (!startResponse.ok) {
@@ -1119,7 +1269,7 @@
                     `/api/agents/${encodeURIComponent(agent_id)}/tasks/${encodeURIComponent(task_id)}/run`,
                     {
                         method: "POST",
-                        headers: {"Content-Type": "application/json"},
+                        headers: {"Content-Type": "application/json", ...llmHeaders()},
                         body: JSON.stringify({effort, plugins: agentPluginIds(agent_id)})
                     }
                 );
@@ -2324,7 +2474,7 @@
                     "/api/create_chat_name/" + encodeURIComponent(chat_id),
                     {
                         method: "POST",
-                        headers: {"Content-Type": "application/json"},
+                        headers: {"Content-Type": "application/json", ...llmHeaders()},
                         body: JSON.stringify({user_prompt: user_prompts})
                     }
                 );
@@ -2335,7 +2485,7 @@
 
                 const response = await fetch("/chat", {
                     method: "POST",
-                    headers: {"Content-Type": "application/json"},
+                    headers: {"Content-Type": "application/json", ...llmHeaders()},
                     body: JSON.stringify({chat_id, user_prompt: user_prompts, effort})
                 });
                 if (!response.ok) throw new Error(await getErrorMessage(response, "Could not send message"));
@@ -2558,6 +2708,7 @@
 
         async function init()
         {
+            updateLlmSettingsUi();
             loadAgentPlugins();
             await loadPluginCatalog();
             await load_user();
@@ -2612,7 +2763,7 @@
             try {
                 const data = await fetch("/api/agent_name", {
                     method: "get",
-                    headers: { "Content-Type": "application/json" },
+                    headers: { "Content-Type": "application/json", ...llmHeaders() },
                     credentials: "include"
                 });
                 if (data.ok) {

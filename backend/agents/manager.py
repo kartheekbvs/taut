@@ -1158,6 +1158,7 @@ class AgentManager:
         plan_state=None,
         github_connection=None,
         record_token_usage=None,
+        llm_settings=None,
     ):
         github_guidance = ""
         if github_connection:
@@ -1271,6 +1272,7 @@ class AgentManager:
                 reasoning_effort=effort,
                 stream=True,
                 on_retry=report_rate_limit_retry,
+                settings=llm_settings,
             )
             content_parts = []
             tool_calls_by_index = {}
@@ -2372,6 +2374,7 @@ class AgentManager:
         effort: str,
         preview: dict,
         on_event,
+        llm_settings=None,
     ):
         project = self._get_project(agent_id, email)
         todos = self._load_todos(project)
@@ -2473,6 +2476,7 @@ class AgentManager:
                     todos,
                     github_connection=self._github_connection(responses),
                     record_token_usage=self._token_usage_recorder(agent_id, email),
+                    llm_settings=llm_settings,
                 )
                 files, checkpoint = await checkpoint_workspace()
             except (AgentWorkflowError, APIError, McpError, ValueError) as exc:
@@ -2498,6 +2502,7 @@ class AgentManager:
         user_prompt: str,
         effort: str,
         on_event=None,
+        llm_settings=None,
     ):
         async def emit(event):
             if on_event is not None:
@@ -2570,6 +2575,7 @@ class AgentManager:
                             ),
                             github=self._github_connection(responses),
                             on_usage=self._token_usage_recorder(agent_id, email),
+                            llm_settings=llm_settings,
                         )
 
                 if not reused_saved_plan:
@@ -2653,6 +2659,7 @@ class AgentManager:
         user_prompt: str,
         effort: str,
         on_event=None,
+        llm_settings=None,
     ):
         task = self._claim_active_run(agent_id)
         try:
@@ -2663,6 +2670,7 @@ class AgentManager:
                     user_prompt,
                     effort,
                     on_event,
+                    llm_settings,
                 )
         except asyncio.CancelledError as exc:
             project = self._get_project(agent_id, email)
@@ -2735,6 +2743,7 @@ class AgentManager:
         user_prompt: str,
         effort: str,
         on_event=None,
+        llm_settings=None,
     ):
         project = self._get_project(agent_id, email)
         todos = self._load_todos(project)
@@ -2917,6 +2926,7 @@ class AgentManager:
                                 responses["task_outputs"].values()
                             ),
                             on_usage=self._token_usage_recorder(agent_id, email),
+                            llm_settings=llm_settings,
                         )
                     except AgentPlanningError as exc:
                         message = f"Could not create an agent plan: {exc}"
@@ -3020,6 +3030,7 @@ class AgentManager:
                             todos,
                             github_connection=self._github_connection(responses),
                             record_token_usage=self._token_usage_recorder(agent_id, email),
+                            llm_settings=llm_settings,
                         )
                         files, checkpoint = await checkpoint_workspace()
                     except (AgentWorkflowError, APIError, McpError, ValueError) as exc:
@@ -3152,6 +3163,7 @@ class AgentManager:
                             effort,
                             preview,
                             on_event,
+                            llm_settings,
                         )
                     except (
                         AgentWorkflowError,
@@ -3238,6 +3250,7 @@ class AgentManager:
         task_id: str,
         effort: str,
         on_event=None,
+        llm_settings=None,
     ):
         active_task = self._claim_active_run(agent_id)
         try:
@@ -3248,6 +3261,7 @@ class AgentManager:
                     task_id,
                     effort,
                     on_event,
+                    llm_settings,
                 )
         except asyncio.CancelledError as exc:
             project = self._get_project(agent_id, email)
@@ -3305,6 +3319,7 @@ class AgentManager:
         task_id: str,
         effort: str,
         on_event=None,
+        llm_settings=None,
     ):
         project = self._get_project(agent_id, email)
         todos = self._load_todos(project)
@@ -3404,6 +3419,7 @@ class AgentManager:
                     todos,
                     github_connection=self._github_connection(responses),
                     record_token_usage=self._token_usage_recorder(agent_id, email),
+                    llm_settings=llm_settings,
                 )
                 files, checkpoint = await checkpoint_workspace()
             except (AgentWorkflowError, APIError, McpError, ValueError) as exc:

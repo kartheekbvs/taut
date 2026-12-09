@@ -107,6 +107,23 @@ def chat_messages_from_row(row):
 llm = LLMClient()
 agent_manager = AgentManager(sup, llm)
 
+
+def llm_settings_from_request(request: Request) -> dict | None:
+    """Bring-your-own LLM settings sent from the browser, if any.
+
+    The frontend stores the user's own api key / base url / model
+    locally and attaches them as headers, so chat and agent runs use
+    them instead of the TAUT-configured credentials. A usable override
+    needs at least the api key and base url.
+    """
+    headers = getattr(request, "headers", None) or {}
+    api_key = (headers.get("x-llm-api-key") or "").strip()
+    base_url = (headers.get("x-llm-base-url") or "").strip()
+    model = (headers.get("x-llm-model") or "").strip()
+    if not api_key or not base_url:
+        return None
+    return {"api_key": api_key, "base_url": base_url, "model": model}
+
 # The plain chat gets the agent's web plugin capability: web_search and
 # web_read from taut_mcp.server.tools.web, driven by a capped tool loop.
 CHAT_WEB_TOOL_ROUNDS = 4
@@ -625,6 +642,7 @@ async def get_response(req: ChatRequest, request: Request):
         raise HTTPException(status_code=401, detail="Not authenticated")
     if not req.user_prompt.strip():
         raise HTTPException(status_code=400, detail="Prompt cannot be empty")
+    llm_settings = llm_settings_from_request(request)
 
     chat_result = (
         sup.table("taut_chats")
@@ -663,6 +681,7 @@ async def get_response(req: ChatRequest, request: Request):
                     tool_choice="auto",
                     reasoning_effort=req.effort,
                     stream=True,
+                    settings=llm_settings,
                 )
                 round_content = []
                 tool_calls_by_index = {}
@@ -938,6 +957,7 @@ async def send_agent_message(agent_id: str, req: AgentRequest, request: Request)
             req.user_prompt,
             req.effort,
             on_event=on_event,
+            llm_settings=llm_settings_from_request(request),
         )
     )
     _agent_background_tasks[agent_id] = task
@@ -1055,6 +1075,7 @@ async def plan_agent(agent_id: str, req: AgentRequest, request: Request):
             req.user_prompt,
             req.effort,
             on_event=emit,
+            llm_settings=llm_settings_from_request(request),
         )
     )
 
@@ -1080,6 +1101,7 @@ async def run_agent_task(
             task_id,
             req.effort,
             on_event=emit,
+            llm_settings=llm_settings_from_request(request),
         )
     )
 
@@ -1728,7 +1750,10 @@ async def create_chat_name(
     if chat_name.strip().casefold() != "new chat":
         return {"chat_name": chat_name}
 
-    new_name = (await llm.helper_llm(req.user_prompt)).strip()
+    new_name = (await llm.helper_llm(
+        req.user_prompt,
+        settings=llm_settings_from_request(request),
+    )).strip()
     if not new_name:
         raise HTTPException(status_code=502, detail="Could not generate a chat name")
 
@@ -1793,7 +1818,10 @@ async def create_agent_name(
     if title.strip().casefold() != "new agent":
         return {"agent_name": title}
 
-    new_title = (await llm.helper_llm(req.user_prompt)).strip()
+    new_title = (await llm.helper_llm(
+        req.user_prompt,
+        settings=llm_settings_from_request(request),
+    )).strip()
     if not new_title:
         raise HTTPException(status_code=502, detail="Could not generate an agent name")
     update_result = (
@@ -1836,8 +1864,10 @@ def get_agent_name(request: Request):
     email = request.session.get("email")
     if not email:
         raise HTTPException(status_code=401, detail="Not authenticated")
-    # Return the configured LLM model name (plain text, not a selector).
-    return {"agent_name": llm.model or "unknown"}
+    # Show the user's own model when they brought their own key, else
+    # the TAUT-configured one (plain text, not a selector).
+    settings = llm_settings_from_request(request)
+    return {"agent_name": (settings or {}).get("model") or llm.model or "unknown"}
 
 @app.get("/api/agents/{agent_id}/github")
 async def get_agent_github(agent_id: str, request: Request):
