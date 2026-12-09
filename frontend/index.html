@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <title>TAUT - Home</title>
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <link rel="stylesheet" href="/css/styles.css?v=4" />
+    <link rel="stylesheet" href="/css/styles.css?v=5" />
 </head>
 <body>
     <header>
@@ -18,8 +18,6 @@
     <main>
         <!-- Left 30% Sidebar -->
         <div class="chat_history">
-            <button onclick="newChat()">+ New Chat</button>
-            <button onclick="newAgent().catch(showAgentError)">+ New Agent</button>
             <details class="history-section chat-history-section" open>
                 <summary class="history-heading">Recent Chats</summary>
                 <div class="previous-chats history-list"></div>
@@ -32,6 +30,36 @@
 
         <!-- Right 70% Area -->
         <div class="user_chats">
+
+            <!-- Home screen: what TAUT is, shown while no chat or agent is open -->
+            <div class="home-screen" id="home-screen">
+                <h1 class="home-title">TAUT</h1>
+                <p class="home-tagline">TAUT is an AI chat and agent workspace. Ask the chat for live web info, let agents build and deliver application files, and connect their work straight to GitHub — all from this one place.</p>
+                <div class="cards-grid">
+                    <div class="feature-card">
+                        <div class="card-preview">
+                            <video src="https://kartheekbvs.github.io/taut-assests/gemini_generated_video_98af6b63.mp4" autoplay muted loop playsinline preload="metadata"></video>
+                        </div>
+                        <p class="card-label">Live Info</p>
+                    </div>
+                    <div class="feature-card">
+                        <div class="card-preview">
+                            <video src="https://kartheekbvs.github.io/taut-assests/gemini_generated_video_b159de4f.mp4" autoplay muted loop playsinline preload="metadata"></video>
+                        </div>
+                        <p class="card-label">Create Applications</p>
+                    </div>
+                    <div class="feature-card">
+                        <div class="card-preview">
+                            <video src="https://kartheekbvs.github.io/taut-assests/gemini_generated_video_7a860ff5.mp4" autoplay muted loop playsinline preload="metadata"></video>
+                        </div>
+                        <p class="card-label">Git Connections</p>
+                    </div>
+                </div>
+                <div class="home-actions">
+                    <button type="button" onclick="newChat()">+ New Chat</button>
+                    <button type="button" onclick="newAgent().catch(showAgentError)">+ New Agent</button>
+                </div>
+            </div>
 
             <!-- Shared Chrome-Style Window -->
             <div class="tool-window" id="chromeWindow">
@@ -55,13 +83,6 @@
                 <!-- Panel 1: Chat Content -->
                 <div class="tab-panel active" id="panel-chat">
                     <div class="window-body">
-                        <div class="dev-notice" id="dev-notice" hidden>
-                            <p>Are you a developer? Run every chat and agent request on your own API key, base URL, and model name instead of TAUT's.</p>
-                            <div class="dev-notice-actions">
-                                <button type="button" onclick="showLlmSettings()">Configure</button>
-                                <button type="button" class="dev-notice-dismiss" onclick="dismissDevNotice()">Not now</button>
-                            </div>
-                        </div>
                         <div class="llm-settings" id="llm-settings" hidden>
                             <h3>Use your own LLM</h3>
                             <p class="llm-settings-info">Any OpenAI-compatible endpoint works. Your API key, base URL, and model name are kept only in this browser tab for this session — they are sent with each request to the /byok endpoints and never saved on the server. Reload the page and TAUT goes back to its own key.</p>
@@ -91,7 +112,11 @@
                     <form class="chat-composer" method="post" enctype="multipart/form-data">
                         <div class="agent-composer-header">
                             <p id="chat-model-name"></p>
-                            <button type="button" class="llm-settings-toggle" onclick="showLlmSettings()">Custom model</button>
+                            <label class="dev-mode-toggle" title="Run chats and agents on your own LLM api key, base URL, and model name">
+                                <input type="checkbox" id="dev-mode-checkbox" onchange="toggleDevMode(this.checked)" />
+                                <span class="dev-mode-switch" aria-hidden="true"></span>
+                                <span>Developer mode</span>
+                            </label>
                         </div>
                         <textarea class="chat-input" id="user" name="user_prompt" placeholder="Enter your prompt"></textarea>
                         <select class="effort-select" id="effort" name="level">
@@ -666,6 +691,11 @@
         // and TAUT goes back to its own key.
         let llmSettings = null;
 
+        // The small Developer mode toggle in the chat composer opens the
+        // form and engages the byok lane; switching it off forgets the
+        // details again and TAUT goes back to its own key.
+        let dev_mode = false;
+
         function llmActive()
         {
             return !!(llmSettings && llmSettings.api_key && llmSettings.base_url && llmSettings.model);
@@ -688,17 +718,28 @@
 
         function updateLlmSettingsUi()
         {
-            const notice = document.getElementById("dev-notice");
+            const checkbox = document.getElementById("dev-mode-checkbox");
             const status = document.getElementById("llm-settings-status");
-            if (notice) {
-                notice.hidden = llmActive()
-                    || localStorage.getItem("taut_dev_notice_dismissed") === "1";
-            }
+            if (checkbox) checkbox.checked = dev_mode;
             if (status) {
                 status.textContent = llmActive()
                     ? "Using your model: " + llmSettings.model + " (this tab only, until you reload)"
                     : "Using the TAUT default model.";
             }
+        }
+
+        function toggleDevMode(on)
+        {
+            dev_mode = on;
+            if (on) {
+                showLlmSettings();
+            } else {
+                const panel = document.getElementById("llm-settings");
+                if (panel) panel.hidden = true;
+                llmSettings = null;
+                agent_name();
+            }
+            updateLlmSettingsUi();
         }
 
         function showLlmSettings()
@@ -716,13 +757,6 @@
             }, null, 2);
             panel.hidden = false;
             updateLlmSettingsUi();
-        }
-
-        function dismissDevNotice()
-        {
-            const notice = document.getElementById("dev-notice");
-            if (notice) notice.hidden = true;
-            localStorage.setItem("taut_dev_notice_dismissed", "1");
         }
 
         function saveLlmSettings(event)
@@ -818,6 +852,7 @@
             current_chat_id = null;
             document.getElementById("chromeWindow").style.display = "none";
             document.getElementById("agentWindow").style.display = "flex";
+            updateHomeVisibility();
             document.getElementById("agentTitle").textContent = agent_name;
             document.getElementById("agent-user").value = "";
             document.getElementById("agent-run-status").textContent = "Loading agent workspace...";
@@ -2447,6 +2482,7 @@
         {
             if (event) event.stopPropagation();
             document.getElementById("agentWindow").style.display = "none";
+            updateHomeVisibility();
             current_agent_id = null;
             if (updateUrl) {
                 window.history.pushState({}, "", "/");
@@ -2579,6 +2615,7 @@
             }
 
             document.getElementById("chromeWindow").style.display = "flex";
+            updateHomeVisibility();
             switch_tab("chat");
             document.getElementById("tabTitle").textContent =
                 clicked_element ? clicked_element.textContent : "Chat";
@@ -2673,6 +2710,7 @@
                 window.history.pushState({}, "", "/");
             }
             document.getElementById("chromeWindow").style.display = "none";
+            updateHomeVisibility();
             current_chat_id = null;
             render_chat_files([]);
 
@@ -2684,6 +2722,17 @@
         }
 
      
+
+        // The home screen fills the empty main area until a chat or agent
+        // window opens; closing both windows brings it back.
+        function updateHomeVisibility()
+        {
+            const home = document.getElementById("home-screen");
+            if (!home) return;
+            const chat_open = document.getElementById("chromeWindow").style.display === "flex";
+            const agent_open = document.getElementById("agentWindow").style.display === "flex";
+            home.hidden = chat_open || agent_open;
+        }
 
         function switch_tab(tab_name, window_id = "chromeWindow")
         {
