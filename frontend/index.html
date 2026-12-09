@@ -59,6 +59,25 @@
                     <button type="button" onclick="newChat()">+ New Chat</button>
                     <button type="button" onclick="newAgent().catch(showAgentError)">+ New Agent</button>
                 </div>
+                <div class="home-examples">
+                    <h2 class="home-examples-title">Try an example</h2>
+                    <div class="home-example-group">
+                        <p class="home-example-label">Chats</p>
+                        <div class="home-example-list">
+                            <button type="button" class="home-example-chip" onclick="startChatExample('Search the web for the latest AI news and summarize the top stories')">Search the web for the latest AI news and summarize the top stories</button>
+                            <button type="button" class="home-example-chip" onclick="startChatExample('Build a small HTML contact form with styling and give me the files')">Build a small HTML contact form with styling and give me the files</button>
+                            <button type="button" class="home-example-chip" onclick="startChatExample('Find live weather for Hyderabad and write a short report')">Find live weather for Hyderabad and write a short report</button>
+                        </div>
+                    </div>
+                    <div class="home-example-group">
+                        <p class="home-example-label">Agents</p>
+                        <div class="home-example-list">
+                            <button type="button" class="home-example-chip" onclick="startAgentExample('Plan and build a simple portfolio website I can preview')">Plan and build a simple portfolio website I can preview</button>
+                            <button type="button" class="home-example-chip" onclick="startAgentExample('Create a small to-do app with HTML, CSS, and JavaScript')">Create a small to-do app with HTML, CSS, and JavaScript</button>
+                            <button type="button" class="home-example-chip" onclick="startAgentExample('Write a project README and connect the work to GitHub')">Write a project README and connect the work to GitHub</button>
+                        </div>
+                    </div>
+                </div>
             </div>
 
             <!-- Shared Chrome-Style Window -->
@@ -684,6 +703,36 @@
             await openAgent(agent.agent_id, agent.agent_name, new_element);
         }
 
+        // Home screen example prompts: start a new chat or agent from a
+        // sample prompt and drop the text into its composer, ready to send.
+        async function startChatExample(prompt)
+        {
+            try {
+                await newChat();
+                const input = document.getElementById("user");
+                if (input) {
+                    input.value = prompt;
+                    input.focus();
+                }
+            } catch (error) {
+                window.alert(error.message || "Could not start the chat");
+            }
+        }
+
+        async function startAgentExample(prompt)
+        {
+            try {
+                await newAgent();
+                const input = document.getElementById("agent-user");
+                if (input) {
+                    input.value = prompt;
+                    input.focus();
+                }
+            } catch (error) {
+                showAgentError(error);
+            }
+        }
+
         // Bring-your-own LLM: a developer can run every chat and agent
         // request on their own provider. The details live only in this
         // page's memory — never localStorage, never the server — and ride
@@ -842,7 +891,9 @@
             }
         }
 
-        async function openAgent(agent_id, agent_name = "Agent", clicked_element = null, updateUrl = true)
+        // The parameter is deliberately named agent_label: it must not shadow
+        // the global agent_name() model-name helper called at the end.
+        async function openAgent(agent_id, agent_label = "Agent", clicked_element = null, updateUrl = true)
         {
             current_agent_id = agent_id;
             resetAgentContext();
@@ -853,7 +904,7 @@
             document.getElementById("chromeWindow").style.display = "none";
             document.getElementById("agentWindow").style.display = "flex";
             updateHomeVisibility();
-            document.getElementById("agentTitle").textContent = agent_name;
+            document.getElementById("agentTitle").textContent = agent_label;
             document.getElementById("agent-user").value = "";
             document.getElementById("agent-run-status").textContent = "Loading agent workspace...";
             setAgentRunning(agent_id, agent_running.get(agent_id) === true);
@@ -897,7 +948,7 @@
                 return;
             }
             document.getElementById("agentTitle").textContent =
-                state.agent_name || agent_name;
+                state.agent_name || agent_label;
             agent_conversations.set(agent_id, state.messages);
             agent_tasks.set(agent_id, state.todos);
             agent_files.set(agent_id, state.files);

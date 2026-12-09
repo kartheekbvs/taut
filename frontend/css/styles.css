@@ -147,12 +147,13 @@ main {
     padding: 15px;
 }
 
-/* Home screen: what TAUT is, shown while no chat or agent is open */
+/* Home screen: what TAUT is, shown while no chat or agent is open.
+   Black-and-white shaded background: white fading into soft greys. */
 .home-screen {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    background: white;
+    background: linear-gradient(170deg, #ffffff 0%, #f2f2f4 45%, #e3e3e8 100%);
     color: #374151;
     border-radius: 10px;
     display: flex;
@@ -249,6 +250,58 @@ main {
 
 .home-actions button:hover {
     background: #1f2937;
+}
+
+/* Sample prompts shown under the New Chat / New Agent buttons */
+.home-examples {
+    width: 100%;
+    max-width: 820px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.home-examples-title {
+    font-size: 15px;
+    font-weight: 600;
+    color: #111827;
+}
+
+.home-example-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.home-example-label {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #6b7280;
+}
+
+.home-example-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.home-example-chip {
+    padding: 9px 14px;
+    background: rgba(255, 255, 255, 0.75);
+    border: 1px solid #d1d5db;
+    border-radius: 999px;
+    font-size: 13px;
+    color: #374151;
+    cursor: pointer;
+    text-align: left;
+    transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.home-example-chip:hover {
+    border-color: #111827;
+    background: #ffffff;
 }
 
 /* Shared Chrome-Style Window */
