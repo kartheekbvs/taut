@@ -18,11 +18,14 @@ from fastapi.responses import (
 from fastapi.staticfiles import StaticFiles
 from fastapi import FastAPI, HTTPException, Request
 import asyncio
+import io
 import json
 import logging
 import mimetypes
 import re
 import secrets
+import zipfile
+from collections import OrderedDict
 from typing import Literal
 
 from agents.manager import AgentManager, AgentWorkflowError, PreviewUnavailableError
@@ -110,21 +113,32 @@ CHAT_WEB_TOOL_ROUNDS = 4
 
 # How the model decides between tool use and a plain answer: it may call
 # the web tools when it wants them, and otherwise it must simply answer
-# normally without calling anything.
-CHAT_WEB_SYSTEM_PROMPT = (
+# normally without calling anything. The file tools are how the chat
+# "delivers" built artifacts: the model writes each file once and the
+# frontend offers them for download, so it must not dump whole files
+# into the conversation.
+CHAT_SYSTEM_PROMPT = (
     "You are the TAUT chat assistant, with optional access to the live "
-    "web through two tools. web_search searches the web for current "
-    "information, and web_read fetches and reads a public webpage. "
-    "Call a tool only when the user's message genuinely needs live "
-    "information you cannot confidently answer on your own, such as "
-    "news, recent events, current prices, latest releases or versions, "
-    "up-to-date documentation, or a fact you are unsure about. Prefer "
-    "web_read only for a URL the user gave you or a promising result "
-    "from web_search. For everything else, including casual "
-    "conversation, coding help, writing, explanations, opinions, and "
-    "anything you already know, call no tool and simply reply with a "
-    "normal response. When you do call a tool, wait for its result and "
-    "then answer the user normally, weaving in what you found."
+    "web and to file tools. web_search searches the web for current "
+    "information and web_read fetches and reads a public webpage; call "
+    "them only when the user's message genuinely needs live information "
+    "you cannot confidently answer on your own, such as news, recent "
+    "events, current prices, latest releases or versions, up-to-date "
+    "documentation, or a fact you are unsure about. Prefer web_read only "
+    "for a URL the user gave you or a promising result from web_search. "
+    "create_file writes a file with its complete content, edit_file "
+    "replaces one unique text snippet inside an existing file, and "
+    "patch_file applies a unified diff to an existing file; use them "
+    "whenever the user asks you to build or fix files, such as a "
+    "website, a script, or a config, creating one file per artifact "
+    "with its full content instead of pasting code into the chat. The "
+    "files you create are delivered to the user automatically, so "
+    "summarize what you built and never repeat whole file contents "
+    "unless asked. For everything else, including casual conversation, "
+    "coding help, writing, explanations, opinions, and anything you "
+    "already know, call no tool and simply reply with a normal "
+    "response. When you do call a tool, wait for its result and then "
+    "answer the user normally, weaving in what you found."
 )
 
 CHAT_WEB_TOOLS = [
@@ -167,21 +181,292 @@ CHAT_WEB_TOOLS = [
 ]
 
 
-async def run_chat_web_tool(name: str, arguments: dict):
-    """Run one chat web tool call; raises ValueError for unknown tools."""
-    from taut_mcp.server.tools.web import read_webpage, search_web
+CHAT_FILE_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "create_file",
+            "description": (
+                "Create or replace a file with its complete content, such "
+                "as an HTML, CSS, JS, or config file for a website."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": (
+                            "Simple relative path, e.g. index.html or "
+                            "assets/style.css."
+                        ),
+                    },
+                    "content": {"type": "string"},
+                },
+                "required": ["path", "content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "edit_file",
+            "description": (
+                "Replace one unique text snippet inside an existing file. "
+                "Include enough surrounding text so the snippet matches "
+                "exactly once."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "old_string": {"type": "string"},
+                    "new_string": {"type": "string"},
+                },
+                "required": ["path", "old_string", "new_string"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "patch_file",
+            "description": "Apply a unified diff patch to an existing file.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "patch": {
+                        "type": "string",
+                        "description": "Unified diff with @@ hunks.",
+                    },
+                },
+                "required": ["path", "patch"],
+            },
+        },
+    },
+]
 
+CHAT_FILE_TOOL_NAMES = {"create_file", "edit_file", "patch_file"}
+CHAT_TOOLS = CHAT_WEB_TOOLS + CHAT_FILE_TOOLS
+
+# Chat files live in temporary memory: an LRU of chats, each holding a
+# small ordered map of path -> content. Nothing is persisted and a server
+# restart clears them, which the frontend states in its Files tab.
+CHAT_FILE_MAX_PER_FILE = 100_000
+CHAT_FILE_MAX_TOTAL = 1_000_000
+CHAT_FILE_STORE_MAX_CHATS = 100
+_CHAT_FILES: OrderedDict[str, OrderedDict[str, str]] = OrderedDict()
+
+
+def _chat_file_map(chat_id: str) -> "OrderedDict[str, str]":
+    """Return the chat's file map, refreshing its LRU position."""
+    files = _CHAT_FILES.get(chat_id)
+    if files is None:
+        files = OrderedDict()
+        _CHAT_FILES[chat_id] = files
+    else:
+        _CHAT_FILES.move_to_end(chat_id)
+    while len(_CHAT_FILES) > CHAT_FILE_STORE_MAX_CHATS:
+        _CHAT_FILES.popitem(last=False)
+    return files
+
+
+def chat_file_list(chat_id: str) -> list[dict]:
+    files = _CHAT_FILES.get(chat_id) or {}
+    return [
+        {"path": path, "bytes": len(content)}
+        for path, content in files.items()
+    ]
+
+
+def _chat_file_path(path: str) -> str:
+    """Normalize and validate a chat file path; ValueError on bad input."""
+    if not isinstance(path, str) or not path.strip():
+        raise ValueError("File path must be a non-empty string")
+    normalized = path.strip().replace("\\", "/")
+    parts = [part for part in normalized.split("/") if part not in ("", ".")]
+    if not parts or any(part == ".." for part in parts):
+        raise ValueError(
+            "File paths must be simple relative paths without '..'"
+        )
+    if len(parts) > 8:
+        raise ValueError("File paths may be at most 8 folders deep")
+    return "/".join(parts)
+
+
+def _store_chat_file(chat_id: str, path: str, content: str) -> None:
+    files = _chat_file_map(chat_id)
+    if len(content) > CHAT_FILE_MAX_PER_FILE:
+        raise ValueError(
+            f"File content exceeds the {CHAT_FILE_MAX_PER_FILE} character "
+            "chat file limit"
+        )
+    files.pop(path, None)
+    while (
+        content
+        and sum(len(value) for value in files.values()) + len(content)
+        > CHAT_FILE_MAX_TOTAL
+    ):
+        oldest = next(iter(files), None)
+        if oldest is None:
+            break
+        del files[oldest]
+    files[path] = content
+
+
+def _chat_tool_argument(arguments: dict, key: str, allow_empty: bool = False) -> str:
+    if key not in arguments:
+        raise ValueError(f"Missing required argument: {key}")
+    value = arguments[key]
+    if not isinstance(value, str):
+        raise ValueError(f"Argument {key} must be a string")
+    if not allow_empty and not value:
+        raise ValueError(f"Argument {key} cannot be empty")
+    return value
+
+
+def _chat_tool_create_file(chat_id: str, arguments: dict) -> dict:
+    path = _chat_file_path(_chat_tool_argument(arguments, "path"))
+    content = _chat_tool_argument(arguments, "content", allow_empty=True)
+    _store_chat_file(chat_id, path, content)
+    return {"path": path, "bytes": len(content), "created": True}
+
+
+def _chat_tool_edit_file(chat_id: str, arguments: dict) -> dict:
+    path = _chat_file_path(_chat_tool_argument(arguments, "path"))
+    old_string = _chat_tool_argument(arguments, "old_string")
+    new_string = _chat_tool_argument(arguments, "new_string", allow_empty=True)
+    files = _chat_file_map(chat_id)
+    content = files.get(path)
+    if content is None:
+        raise ValueError(
+            f"File '{path}' does not exist yet; call create_file first"
+        )
+    matches = content.count(old_string)
+    if matches == 0:
+        raise ValueError("old_string was not found in the file")
+    if matches > 1:
+        raise ValueError(
+            f"old_string matches {matches} places; include more "
+            "surrounding text to make it unique"
+        )
+    files[path] = content.replace(old_string, new_string, 1)
+    return {"path": path, "updated": True}
+
+
+_CHAT_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def _find_hunk_position(lines: list[str], old_lines: list[str], hint: int) -> int:
+    """Find where a hunk's old lines match, searching from the hint."""
+    limit = len(lines) - len(old_lines)
+    start = max(0, min(hint, limit))
+    for offset in range(start, limit + 1):
+        if lines[offset:offset + len(old_lines)] == old_lines:
+            return offset
+    for offset in range(0, start):
+        if lines[offset:offset + len(old_lines)] == old_lines:
+            return offset
+    raise ValueError("The patch hunk does not match the current file content")
+
+
+def _apply_unified_patch(text: str, patch: str) -> tuple[str, int]:
+    """Apply a unified diff patch; returns (new_text, hunks_applied).
+
+    Raises ValueError for patches without hunks or hunks that do not
+    match, so the chat model sees the reason and can retry.
+    """
+    lines = text.splitlines()
+    patch_lines = patch.splitlines()
+    index = 0
+    while index < len(patch_lines) and not _CHAT_HUNK_RE.match(patch_lines[index]):
+        # Skip ---/+++/diff/index headers and any preamble.
+        index += 1
+    if index == len(patch_lines):
+        raise ValueError(
+            "The patch contains no unified diff hunks (@@ ... @@)"
+        )
+    result = list(lines)
+    shift = 0
+    applied = 0
+    while index < len(patch_lines):
+        match = _CHAT_HUNK_RE.match(patch_lines[index])
+        if match is None:
+            raise ValueError(
+                f"Unexpected line in the patch: {patch_lines[index][:80]}"
+            )
+        old_start = int(match.group(1))
+        index += 1
+        old_lines: list[str] = []
+        new_lines: list[str] = []
+        while (
+            index < len(patch_lines)
+            and not _CHAT_HUNK_RE.match(patch_lines[index])
+        ):
+            line = patch_lines[index]
+            if line.startswith("\\"):
+                # "\ No newline at end of file" markers carry no content.
+                index += 1
+                continue
+            if line.startswith("+"):
+                new_lines.append(line[1:])
+            elif line.startswith("-"):
+                old_lines.append(line[1:])
+            elif line.startswith(" ") or line == "":
+                old_lines.append(line[1:])
+                new_lines.append(line[1:])
+            else:
+                raise ValueError(
+                    f"Unexpected line in the patch: {line[:80]}"
+                )
+            index += 1
+        position = _find_hunk_position(result, old_lines, old_start - 1 + shift)
+        result[position:position + len(old_lines)] = new_lines
+        shift += len(new_lines) - len(old_lines)
+        applied += 1
+    new_text = "\n".join(result)
+    if result and (text.endswith("\n") or text == ""):
+        new_text += "\n"
+    return new_text, applied
+
+
+def _chat_tool_patch_file(chat_id: str, arguments: dict) -> dict:
+    path = _chat_file_path(_chat_tool_argument(arguments, "path"))
+    patch = _chat_tool_argument(arguments, "patch")
+    files = _chat_file_map(chat_id)
+    content = files.get(path)
+    if content is None:
+        raise ValueError(
+            f"File '{path}' does not exist yet; call create_file first"
+        )
+    new_content, hunks = _apply_unified_patch(content, patch)
+    _store_chat_file(chat_id, path, new_content)
+    return {"path": path, "updated": True, "hunks_applied": hunks}
+
+
+async def run_chat_tool(chat_id: str, name: str, arguments: dict):
+    """Run one chat tool call; raises ValueError for unknown tools."""
     if name == "web_search":
+        from taut_mcp.server.tools.web import search_web
+
         return await search_web(
             arguments["query"],
             max_results=arguments.get("max_results", 5),
         )
     if name == "web_read":
+        from taut_mcp.server.tools.web import read_webpage
+
         return await read_webpage(
             arguments["url"],
             max_chars=arguments.get("max_chars", 8000),
         )
-    raise ValueError(f"Unknown chat web tool: {name}")
+    if name == "create_file":
+        return _chat_tool_create_file(chat_id, arguments)
+    if name == "edit_file":
+        return _chat_tool_edit_file(chat_id, arguments)
+    if name == "patch_file":
+        return _chat_tool_patch_file(chat_id, arguments)
+    raise ValueError(f"Unknown chat tool: {name}")
 
 
 def chat_tool_status(name: str) -> str:
@@ -189,6 +474,12 @@ def chat_tool_status(name: str) -> str:
         return "Searching the web..."
     if name == "web_read":
         return "Reading the webpage..."
+    if name == "create_file":
+        return "Creating file..."
+    if name == "edit_file":
+        return "Editing file..."
+    if name == "patch_file":
+        return "Patching file..."
     return "Using the web..."
 app = FastAPI()
 app.mount("/css", StaticFiles(directory=FRONTEND_DIR / "css"), name="css")
@@ -348,11 +639,11 @@ async def get_response(req: ChatRequest, request: Request):
 
     chat_row = chat_result.data[0]
     # The system prompt steers the model between the two modes: call the
-    # web tools when it wants them, otherwise just answer normally. It is
-    # injected fresh on every request and the persistence filter below
-    # keeps it out of the saved chat history.
+    # web or file tools when it wants them, otherwise just answer
+    # normally. It is injected fresh on every request and the persistence
+    # filter below keeps it out of the saved chat history.
     messages = [
-        {"role": "system", "content": CHAT_WEB_SYSTEM_PROMPT},
+        {"role": "system", "content": CHAT_SYSTEM_PROMPT},
         *chat_messages_from_row(chat_row),
         {"role": "user", "content": req.user_prompt},
     ]
@@ -360,14 +651,15 @@ async def get_response(req: ChatRequest, request: Request):
     async def stream_chat():
         parts = []
         try:
-            # Give the chat the agent's web capability: the model may call
-            # web_search / web_read before it answers, over a small capped
-            # tool loop (a plain chat must never spin forever).
+            # Give the chat the agent's web and file capability: the model
+            # may call web_search / web_read / create_file / edit_file /
+            # patch_file before it answers, over a small capped tool loop
+            # (a plain chat must never spin forever).
             for _round in range(CHAT_WEB_TOOL_ROUNDS + 1):
                 stream = await llm.create_completion(
                     model=llm.model,
                     messages=messages,
-                    tools=CHAT_WEB_TOOLS,
+                    tools=CHAT_TOOLS,
                     tool_choice="auto",
                     reasoning_effort=req.effort,
                     stream=True,
@@ -411,22 +703,26 @@ async def get_response(req: ChatRequest, request: Request):
                     break
 
                 for call in tool_calls:
-                    yield f"data: {json.dumps({'type': 'status', 'text': chat_tool_status(call['function']['name'])}, ensure_ascii=False)}\n\n"
+                    name = call["function"]["name"]
+                    yield f"data: {json.dumps({'type': 'status', 'text': chat_tool_status(name)}, ensure_ascii=False)}\n\n"
                     try:
                         arguments = json.loads(call["function"]["arguments"])
                         if not isinstance(arguments, dict):
                             raise ValueError("Tool arguments must be a JSON object")
-                        result = await run_chat_web_tool(
-                            call["function"]["name"],
-                            arguments,
-                        )
+                        result = await run_chat_tool(req.chat_id, name, arguments)
                     except Exception as exc:
-                        result = {"error": str(exc) or "The web tool failed"}
+                        result = {"error": str(exc) or "The tool failed"}
                     messages.append({
                         "role": "tool",
                         "tool_call_id": call["id"],
                         "content": json.dumps(result, ensure_ascii=False)[:8000],
                     })
+                    if name in CHAT_FILE_TOOL_NAMES and not (
+                        isinstance(result, dict) and "error" in result
+                    ):
+                        # Deliver the fresh file list so the frontend can
+                        # offer downloads while the chat is still streaming.
+                        yield f"data: {json.dumps({'type': 'files', 'files': chat_file_list(req.chat_id)}, ensure_ascii=False)}\n\n"
 
             response_text = "".join(parts)
             persisted = [
@@ -512,6 +808,80 @@ async def chat_page(chat_id: str, request: Request):
     if not request.session.get("email"):
         return FileResponse(FRONTEND_DIR / "auth.html")
     return FileResponse(FRONTEND_DIR / "index.html")
+
+
+def _chat_owned_by(chat_id: str, email: str) -> bool:
+    result = (
+        sup.table("taut_chats")
+        .select("chat_id")
+        .eq("chat_id", chat_id)
+        .eq("email", email)
+        .limit(1)
+        .execute()
+    )
+    return bool(result.data)
+
+
+@app.get("/api/chat/{chat_id}/files")
+def list_chat_files(chat_id: str, request: Request):
+    """List the files the chat model built in temporary memory."""
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    if not _chat_owned_by(chat_id, email):
+        raise HTTPException(status_code=404, detail="Chat not found")
+    return {"files": chat_file_list(chat_id)}
+
+
+@app.get("/api/chat/{chat_id}/file/{file_path:path}")
+def download_chat_file(chat_id: str, file_path: str, request: Request):
+    """Deliver one file the chat model built."""
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    if not _chat_owned_by(chat_id, email):
+        raise HTTPException(status_code=404, detail="Chat not found")
+    try:
+        normalized = _chat_file_path(file_path)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="File not found") from exc
+    content = (_CHAT_FILES.get(chat_id) or {}).get(normalized)
+    if content is None:
+        raise HTTPException(status_code=404, detail="File not found")
+    return Response(
+        content,
+        media_type=mimetypes.guess_type(normalized)[0] or "text/plain",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="{normalized.rsplit("/", 1)[-1]}"'
+            ),
+        },
+    )
+
+
+@app.get("/api/chat/{chat_id}/files.zip")
+def download_chat_files_zip(chat_id: str, request: Request):
+    """Deliver every file the chat model built as one ZIP."""
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    if not _chat_owned_by(chat_id, email):
+        raise HTTPException(status_code=404, detail="Chat not found")
+    files = _CHAT_FILES.get(chat_id) or {}
+    if not files:
+        raise HTTPException(status_code=404, detail="No files in this chat yet")
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for path, content in files.items():
+            archive.writestr(path, content)
+    safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", chat_id).strip("-") or "chat"
+    return Response(
+        buffer.getvalue(),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{safe_name}-files.zip"',
+        },
+    )
 
 @app.get("/agent/{agent_id}")
 async def agent_page(agent_id: str, request: Request):

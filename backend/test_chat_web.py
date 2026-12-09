@@ -140,10 +140,12 @@ class ChatToolHelpersTests(unittest.IsolatedAsyncioTestCase):
                 return_value={"url": "u", "content": "text"},
             ) as read,
         ):
-            result_search = await server_module.run_chat_web_tool(
-                "web_search", {"query": "q", "max_results": 3},
+            result_search = await server_module.run_chat_tool(
+                CHAT_ID, "web_search", {"query": "q", "max_results": 3},
             )
-            result_read = await server_module.run_chat_web_tool("web_read", {"url": "u"})
+            result_read = await server_module.run_chat_tool(
+                CHAT_ID, "web_read", {"url": "u"},
+            )
 
         self.assertEqual(result_search, {"query": "q", "results": []})
         self.assertEqual(result_read, {"url": "u", "content": "text"})
@@ -152,7 +154,7 @@ class ChatToolHelpersTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unknown_tool_raises(self):
         with self.assertRaises(ValueError):
-            await server_module.run_chat_web_tool("web_delete", {})
+            await server_module.run_chat_tool(CHAT_ID, "web_delete", {})
 
 
 class ChatWebFlowTests(unittest.IsolatedAsyncioTestCase):
@@ -192,7 +194,7 @@ class ChatWebFlowTests(unittest.IsolatedAsyncioTestCase):
         for request in llm.requests:
             self.assertEqual(request["messages"][0], {
                 "role": "system",
-                "content": server_module.CHAT_WEB_SYSTEM_PROMPT,
+                "content": server_module.CHAT_SYSTEM_PROMPT,
             })
         # ...followed by the loaded history and the new user prompt.
         # (messages is one mutated list shared by every round, so check
@@ -208,9 +210,9 @@ class ChatWebFlowTests(unittest.IsolatedAsyncioTestCase):
             ["system", "user", "assistant", "user", "assistant", "tool"],
         )
         # The prompt itself points at both tools and the normal mode.
-        self.assertIn("web_search", server_module.CHAT_WEB_SYSTEM_PROMPT)
-        self.assertIn("web_read", server_module.CHAT_WEB_SYSTEM_PROMPT)
-        self.assertIn("normal response", server_module.CHAT_WEB_SYSTEM_PROMPT)
+        for tool in ("web_search", "web_read"):
+            self.assertIn(tool, server_module.CHAT_SYSTEM_PROMPT)
+        self.assertIn("normal response", server_module.CHAT_SYSTEM_PROMPT)
         # But it never leaks into the persisted chat history.
         saved = json.loads(table.updates[0]["content"])
         self.assertTrue(
@@ -236,9 +238,9 @@ class ChatWebFlowTests(unittest.IsolatedAsyncioTestCase):
         with patch("taut_mcp.server.tools.web.search_web", search):
             events = await self._run_chat(llm, table)
 
-        # The model got the web tools on every round.
+        # The model got the web + file tools on every round.
         self.assertEqual(len(llm.requests), 2)
-        self.assertEqual(llm.requests[0]["tools"], server_module.CHAT_WEB_TOOLS)
+        self.assertEqual(llm.requests[0]["tools"], server_module.CHAT_TOOLS)
         search.assert_awaited_once_with("latest news", max_results=5)
         # SSE: status before the tool runs, then the answer, then complete.
         types = [event["type"] for event in events]

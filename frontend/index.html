@@ -79,10 +79,16 @@
                     </div>
                 </div>
 
-                <!-- Panel 3: Reusable Files Content -->
+                <!-- Panel 3: Files the assistant builds in this chat -->
                 <div class="tab-panel files-tab" id="panel-files">
                     <div class="window-body">
-                        <!-- Write your own Files HTML/JS here -->
+                        <div class="chat-files-panel">
+                            <div class="chat-files-toolbar">
+                                <button type="button" id="chat-files-zip" onclick="downloadChatFilesZip()" hidden>Download all as ZIP</button>
+                            </div>
+                            <ul class="chat-files-list" id="chat-files-list"></ul>
+                            <p class="chat-files-hint">Files the assistant creates in this chat are kept in temporary memory and are cleared when the server restarts.</p>
+                        </div>
                     </div>
                 </div>
 
@@ -2349,6 +2355,8 @@
                             chat_status_shown = true;
                             assistantMessage.scrollIntoView({block: "end"});
                         }
+                    } else if (event.type === "files") {
+                        render_chat_files(event.files || []);
                     } else if (event.type === "error") {
                         throw new Error(event.message || "Chat response failed");
                     }
@@ -2440,6 +2448,51 @@
             }
             const data = await res.json();
             render_chat_messages(data.messages);
+            await load_chat_files();
+        }
+
+        function render_chat_files(files)
+        {
+            const list = document.getElementById("chat-files-list");
+            const zipButton = document.getElementById("chat-files-zip");
+            if (!list || !zipButton) return;
+            list.replaceChildren();
+            if (!current_chat_id) {
+                zipButton.hidden = true;
+                return;
+            }
+            for (const file of files || []) {
+                const item = document.createElement("li");
+                const link = document.createElement("a");
+                link.href = "/api/chat/" + encodeURIComponent(current_chat_id)
+                    + "/file/" + file.path.split("/").map(encodeURIComponent).join("/");
+                link.textContent = file.path + "  \u00b7  " + file.bytes + " bytes";
+                item.append(link);
+                list.append(item);
+            }
+            zipButton.hidden = !(files || []).length;
+        }
+
+        async function load_chat_files()
+        {
+            if (!current_chat_id) return;
+            try {
+                const response = await fetch(
+                    "/api/chat/" + encodeURIComponent(current_chat_id) + "/files"
+                );
+                if (!response.ok) return;
+                const data = await response.json();
+                render_chat_files(data.files || []);
+            } catch (error) {
+                console.error("Could not load chat files:", error);
+            }
+        }
+
+        function downloadChatFilesZip()
+        {
+            if (!current_chat_id) return;
+            window.location.href = "/api/chat/"
+                + encodeURIComponent(current_chat_id) + "/files.zip";
         }
 
         function render_chat_messages(messages)
@@ -2466,6 +2519,7 @@
             }
             document.getElementById("chromeWindow").style.display = "none";
             current_chat_id = null;
+            render_chat_files([]);
 
             const all_links = document.querySelectorAll(".history-list a");
             for(let i = 0; i < all_links.length; i++)
