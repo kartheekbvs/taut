@@ -743,6 +743,12 @@ main {
     gap: 10px;
 }
 
+/* display:flex above would override the hidden attribute, so the
+   Developer mode toggle needs this explicit rule to hide the panel. */
+.llm-settings[hidden] {
+    display: none;
+}
+
 .llm-settings h3 {
     margin: 0;
 }
@@ -762,6 +768,11 @@ main {
     display: flex;
     flex-direction: column;
     gap: 8px;
+}
+
+/* Same hidden-attribute override fix for the form and JSON editors. */
+.llm-settings form[hidden] {
+    display: none;
 }
 
 .llm-settings label {
@@ -1026,6 +1037,12 @@ main {
     max-width: 420px;
 }
 
+/* display:flex above would override the hidden attribute used when
+   switching between the connect form and the connected view. */
+.agent-github-connect[hidden] {
+    display: none;
+}
+
 .agent-github-connect label {
     display: block;
     color: #ddd;
@@ -1054,6 +1071,12 @@ main {
     display: flex;
     flex-direction: column;
     gap: 8px;
+}
+
+/* display:flex above would override the hidden attribute used when
+   switching between the connect form and the connected view. */
+.agent-github-connected[hidden] {
+    display: none;
 }
 
 .agent-github-actions {
