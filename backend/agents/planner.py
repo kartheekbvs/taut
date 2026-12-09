@@ -28,7 +28,6 @@ class AgentPlanner:
         previous_outputs: list[dict] | None = None,
         github: dict | None = None,
         on_usage=None,
-        llm_settings=None,
     ):
         files = truncate_text(
             "\n".join(f"- {path}" for path in workspace_files)
@@ -137,7 +136,6 @@ class AgentPlanner:
             messages=messages,
             reasoning_effort=effort,
             on_retry=on_retry,
-            settings=llm_settings,
         )
         usage = getattr(completion, "usage", None)
         if on_usage is not None and usage is not None:

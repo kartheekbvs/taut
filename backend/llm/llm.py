@@ -2,31 +2,11 @@ import asyncio
 import os
 import threading
 import time
-from collections import OrderedDict
 
 from dotenv import load_dotenv
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI
 
 load_dotenv()
-
-# How many bring-your-own-key clients to keep around between requests.
-USER_CLIENT_CACHE_LIMIT = 20
-
-
-def normalize_llm_settings(settings):
-    """Return the bring-your-own LLM settings, or None if unusable.
-
-    A usable override needs at least an api_key and a base_url; the
-    model is optional and falls back to the caller's model.
-    """
-    if not isinstance(settings, dict):
-        return None
-    api_key = str(settings.get("api_key") or "").strip()
-    base_url = str(settings.get("base_url") or "").strip()
-    model = str(settings.get("model") or "").strip()
-    if not api_key or not base_url:
-        return None
-    return {"api_key": api_key, "base_url": base_url, "model": model or None}
 
 
 class LLMClient:
@@ -53,21 +33,6 @@ class LLMClient:
         self._client_index = 0
         self._client_lock = threading.Lock()
         self._rate_limited_until = [0.0] * len(self.clients)
-        # Bring-your-own-key clients, cached per (base_url, api_key) so
-        # repeated chat/agent requests reuse one connection pool.
-        self._user_clients: OrderedDict[tuple, AsyncOpenAI] = OrderedDict()
-
-    def _user_client(self, base_url: str, api_key: str) -> AsyncOpenAI:
-        cache_key = (base_url, api_key)
-        client = self._user_clients.get(cache_key)
-        if client is None:
-            client = AsyncOpenAI(base_url=base_url, api_key=api_key)
-            self._user_clients[cache_key] = client
-            while len(self._user_clients) > USER_CLIENT_CACHE_LIMIT:
-                self._user_clients.popitem(last=False)
-        else:
-            self._user_clients.move_to_end(cache_key)
-        return client
 
     def next_client(self):
         with self._client_lock:
@@ -160,16 +125,7 @@ class LLMClient:
             )
         )
 
-    async def create_completion(self, *, on_retry=None, settings=None, **request):
-        # Bring your own key: one dedicated client, the user's model,
-        # no key rotation (their key, their quota).
-        override = normalize_llm_settings(settings)
-        if override is not None:
-            client = self._user_client(override["base_url"], override["api_key"])
-            if override["model"]:
-                request["model"] = override["model"]
-            return await client.chat.completions.create(**request)
-
+    async def create_completion(self, *, on_retry=None, **request):
         attempted = set()
         for attempt in range(1, len(self.clients) + 1):
             selected = await self._next_available_client(attempted)
@@ -202,17 +158,16 @@ class LLMClient:
 
         raise RuntimeError("No configured LLM client was available")
 
-    async def generate(self, content: str, effort: str = "low", settings=None) -> str:
+    async def generate(self, content: str, effort: str = "low") -> str:
         response = await self.create_completion(
             model=self.model,
             messages=[
                 {"role": "user", "content": content}
             ],
-            reasoning_effort=effort,
-            settings=settings,
+            reasoning_effort=effort
         )
         return response.choices[0].message.content
-    async def helper_llm(self, user_prompt: str, effort: str = "medium", settings=None) -> str:
+    async def helper_llm(self, user_prompt: str, effort: str = "medium") -> str:
         system_prompt = (
         "Generate a concise chat title (2 to 5 words) summarizing the user's prompt. "
         "Examples: 'hi' -> 'Greetings', 'build a login page in html' -> 'Building a Login Page'. "
@@ -226,7 +181,6 @@ class LLMClient:
             {"role": "user", "content": user_prompt},
             ],
             reasoning_effort=effort,
-            settings=settings,
             )
         return response.choices[0].message.content.strip()
 
