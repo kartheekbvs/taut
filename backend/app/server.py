@@ -1,6 +1,6 @@
 from fastapi import FastAPI , Form ,Request
 from database.db import sup
-from llm.llm import LLMClient
+from llm.llm import LLMClient, UserLLMClient, normalize_llm_settings
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 import httpx
@@ -71,6 +71,27 @@ class AgentGithubConnectRequest(BaseModel):
 class AgentGithubPushRequest(BaseModel):
     commit_message: str
 
+class ByokSettings(BaseModel):
+    """The three bring-your-own LLM details a developer types into the form.
+
+    They travel with each request and are never stored server side.
+    """
+    api_key: str
+    base_url: str
+    model: str
+
+class ChatByokRequest(ChatRequest):
+    byok: ByokSettings
+
+class ChatTitleByokRequest(ChatTitleRequest):
+    byok: ByokSettings
+
+class AgentByokRequest(AgentRequest):
+    byok: ByokSettings
+
+class AgentTaskByokRunRequest(AgentTaskRunRequest):
+    byok: ByokSettings
+
 logger = logging.getLogger(__name__)
 
 # Background agent runs that persist beyond a single SSE / HTTP connection.
@@ -106,6 +127,37 @@ def chat_messages_from_row(row):
 
 llm = LLMClient()
 agent_manager = AgentManager(sup, llm)
+
+
+def _byok_client(byok: ByokSettings) -> UserLLMClient:
+    """Build the throwaway client for a user's own LLM details."""
+    settings = normalize_llm_settings(byok.model_dump())
+    if settings is None:
+        raise HTTPException(
+            status_code=422,
+            detail="api key, base url, and model are required to use "
+            "your own LLM",
+        )
+    return UserLLMClient(**settings)
+
+
+def _byok_agent_manager(client) -> AgentManager:
+    """An agent manager that runs on the user's own LLM.
+
+    A fresh AgentManager is cheap, but its process-wide bookkeeping
+    (active runs, locks, previews) must stay shared with the main
+    manager so both lanes behave identically: one active run per agent,
+    stop works across lanes, and previews started by either lane keep
+    working.
+    """
+    manager = AgentManager(sup, client)
+    manager.local_previews = agent_manager.local_previews
+    manager._agent_locks = agent_manager._agent_locks
+    manager._active_runs = agent_manager._active_runs
+    manager._preview_activity = agent_manager._preview_activity
+    manager._preview_idle_tasks = agent_manager._preview_idle_tasks
+    return manager
+
 
 # The plain chat gets the agent's web plugin capability: web_search and
 # web_read from taut_mcp.server.tools.web, driven by a capped tool loop.
@@ -618,14 +670,14 @@ def token_count(request: Request):
         if isinstance(row, dict)
     )
     return {"token_count": token_total}
-@app.post("/chat")
-async def get_response(req: ChatRequest, request: Request):
-    email = request.session.get("email")
-    if not email:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-    if not req.user_prompt.strip():
-        raise HTTPException(status_code=400, detail="Prompt cannot be empty")
 
+
+async def _chat_stream(req, email, client, byok=False):
+    """The shared chat stream behind /chat and /chat/byok.
+
+    Same system prompt, tools, SSE events, and saved history either way;
+    only the LLM client differs (TAUT's key vs the user's own).
+    """
     chat_result = (
         sup.table("taut_chats")
         .select("chat_id, chat_name, role, content")
@@ -656,8 +708,8 @@ async def get_response(req: ChatRequest, request: Request):
             # patch_file before it answers, over a small capped tool loop
             # (a plain chat must never spin forever).
             for _round in range(CHAT_WEB_TOOL_ROUNDS + 1):
-                stream = await llm.create_completion(
-                    model=llm.model,
+                stream = await client.create_completion(
+                    model=client.model,
                     messages=messages,
                     tools=CHAT_TOOLS,
                     tool_choice="auto",
@@ -737,6 +789,19 @@ async def get_response(req: ChatRequest, request: Request):
             yield f"data: {json.dumps({'type': 'complete'}, ensure_ascii=False)}\n\n"
         except asyncio.CancelledError:
             raise
+        except APIError as exc:
+            logger.exception("Chat response stream failed")
+            message = "The response could not be completed. Please try again."
+            if byok:
+                # The user typed their own key / base url / model, so a
+                # provider rejection is theirs to fix — tell them what the
+                # provider actually said.
+                message = (
+                    "Your LLM provider rejected the request "
+                    f"({' '.join(str(exc).split())[:300]}). "
+                    "Check your api key, base url, and model."
+                )
+            yield f"data: {json.dumps({'type': 'error', 'message': message}, ensure_ascii=False)}\n\n"
         except Exception:
             logger.exception("Chat response stream failed")
             yield f"data: {json.dumps({'type': 'error', 'message': 'The response could not be completed. Please try again.'})}\n\n"
@@ -746,6 +811,33 @@ async def get_response(req: ChatRequest, request: Request):
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@app.post("/chat")
+async def get_response(req: ChatRequest, request: Request):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    if not req.user_prompt.strip():
+        raise HTTPException(status_code=400, detail="Prompt cannot be empty")
+    return await _chat_stream(req, email, llm)
+
+
+@app.post("/chat/byok")
+async def get_response_byok(req: ChatByokRequest, request: Request):
+    """POST /chat on the user's own api key / base url / model.
+
+    Same system prompt, tool loop, SSE events, and saved history as
+    /chat; the details ride along with this one request only and are
+    never stored.
+    """
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    if not req.user_prompt.strip():
+        raise HTTPException(status_code=400, detail="Prompt cannot be empty")
+    return await _chat_stream(req, email, _byok_client(req.byok), byok=True)
+
 @app.post("/api/create_chat")
 def create_chat(req: CreateCHAT, request: Request):
     email = request.session.get("email")
@@ -899,24 +991,18 @@ async def get_agent_state(agent_id: str, request: Request):
     except (AgentWorkflowError, WorkspaceStorageError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-@app.post("/agent/{agent_id}")
-async def send_agent_message(agent_id: str, req: AgentRequest, request: Request):
-    email = request.session.get("email")
-    if not email:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-    if not req.user_prompt.strip():
-        raise HTTPException(status_code=400, detail="Prompt cannot be empty")
-
-    agent_manager._get_project(agent_id, email)
+async def _start_agent_run(manager, agent_id, email, user_prompt, effort, plugins):
+    """The shared body of the background agent-run endpoints."""
+    manager._get_project(agent_id, email)
 
     # If an agent run is already active, do not start a duplicate.
-    if agent_manager._is_agent_running(agent_id):
+    if manager._is_agent_running(agent_id):
         return {"status": "running", "agent_id": agent_id}
 
     # Persist the plugin selection sent with the run request so the MCP
     # server registers the plugin tools (for example web_search / web_read).
-    if req.plugins is not None:
-        await agent_manager.save_plugins(agent_id, email, req.plugins)
+    if plugins is not None:
+        await manager.save_plugins(agent_id, email, plugins)
 
     # Create an event queue so the /events endpoint can stream live updates.
     event_queue: asyncio.Queue = asyncio.Queue()
@@ -932,11 +1018,11 @@ async def send_agent_message(agent_id: str, req: AgentRequest, request: Request)
     # HTTP request / SSE connection ends, so closing the browser tab does
     # not stop the agent. It keeps running until the task is complete.
     task = asyncio.create_task(
-        agent_manager.run_prompt(
+        manager.run_prompt(
             agent_id,
             email,
-            req.user_prompt,
-            req.effort,
+            user_prompt,
+            effort,
             on_event=on_event,
         )
     )
@@ -949,6 +1035,51 @@ async def send_agent_message(agent_id: str, req: AgentRequest, request: Request)
     task.add_done_callback(_cleanup)
 
     return {"status": "started", "agent_id": agent_id}
+
+
+@app.post("/agent/{agent_id}")
+async def send_agent_message(agent_id: str, req: AgentRequest, request: Request):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    if not req.user_prompt.strip():
+        raise HTTPException(status_code=400, detail="Prompt cannot be empty")
+
+    return await _start_agent_run(
+        agent_manager,
+        agent_id,
+        email,
+        req.user_prompt,
+        req.effort,
+        req.plugins,
+    )
+
+
+@app.post("/agent/{agent_id}/byok")
+async def send_agent_message_byok(
+    agent_id: str, req: AgentByokRequest, request: Request,
+):
+    """POST /agent/{agent_id} on the user's own api key / base url / model.
+
+    Same prompts, workspace, storage, and events as the normal run;
+    only the LLM calls differ. The details ride along with this one
+    request only and are never stored.
+    """
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    if not req.user_prompt.strip():
+        raise HTTPException(status_code=400, detail="Prompt cannot be empty")
+
+    manager = _byok_agent_manager(_byok_client(req.byok))
+    return await _start_agent_run(
+        manager,
+        agent_id,
+        email,
+        req.user_prompt,
+        req.effort,
+        req.plugins,
+    )
 
 
 @app.get("/api/agents/{agent_id}/events")
@@ -1036,6 +1167,22 @@ async def agent_events(agent_id: str, request: Request, from_event: int = 0):
     )
 
 
+async def _plan_agent_flow(manager, agent_id, email, req):
+    manager._get_project(agent_id, email)
+    # Sync the plugin selection sent with the request before the run starts.
+    if req.plugins is not None:
+        await manager.save_plugins(agent_id, email, req.plugins)
+    return agent_event_stream(
+        lambda emit: manager.create_plan(
+            agent_id,
+            email,
+            req.user_prompt,
+            req.effort,
+            on_event=emit,
+        )
+    )
+
+
 @app.post("/api/agents/{agent_id}/plan")
 async def plan_agent(agent_id: str, req: AgentRequest, request: Request):
     email = request.session.get("email")
@@ -1044,15 +1191,37 @@ async def plan_agent(agent_id: str, req: AgentRequest, request: Request):
     if not req.user_prompt.strip():
         raise HTTPException(status_code=400, detail="Prompt cannot be empty")
 
-    agent_manager._get_project(agent_id, email)
-    # Sync the plugin selection sent with the request before the run starts.
+    return await _plan_agent_flow(agent_manager, agent_id, email, req)
+
+
+@app.post("/api/agents/{agent_id}/plan/byok")
+async def plan_agent_byok(agent_id: str, req: AgentByokRequest, request: Request):
+    """POST /api/agents/{agent_id}/plan on the user's own LLM.
+
+    Same planning prompts and storage as the normal plan; only the LLM
+    calls differ. The details ride along with this one request only and
+    are never stored.
+    """
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    if not req.user_prompt.strip():
+        raise HTTPException(status_code=400, detail="Prompt cannot be empty")
+
+    manager = _byok_agent_manager(_byok_client(req.byok))
+    return await _plan_agent_flow(manager, agent_id, email, req)
+
+
+async def _run_agent_task_flow(manager, agent_id, task_id, email, req):
+    manager._get_project(agent_id, email)
+    # Sync the plugin selection sent with the request before the task runs.
     if req.plugins is not None:
-        await agent_manager.save_plugins(agent_id, email, req.plugins)
+        await manager.save_plugins(agent_id, email, req.plugins)
     return agent_event_stream(
-        lambda emit: agent_manager.create_plan(
+        lambda emit: manager.run_task(
             agent_id,
             email,
-            req.user_prompt,
+            task_id,
             req.effort,
             on_event=emit,
         )
@@ -1069,19 +1238,27 @@ async def run_agent_task(
     email = request.session.get("email")
     if not email:
         raise HTTPException(status_code=401, detail="Not authenticated")
-    agent_manager._get_project(agent_id, email)
-    # Sync the plugin selection sent with the request before the task runs.
-    if req.plugins is not None:
-        await agent_manager.save_plugins(agent_id, email, req.plugins)
-    return agent_event_stream(
-        lambda emit: agent_manager.run_task(
-            agent_id,
-            email,
-            task_id,
-            req.effort,
-            on_event=emit,
-        )
-    )
+    return await _run_agent_task_flow(agent_manager, agent_id, task_id, email, req)
+
+
+@app.post("/api/agents/{agent_id}/tasks/{task_id}/run/byok")
+async def run_agent_task_byok(
+    agent_id: str,
+    task_id: str,
+    req: AgentTaskByokRunRequest,
+    request: Request,
+):
+    """POST /api/agents/{agent_id}/tasks/{task_id}/run on the user's own LLM.
+
+    Same execution prompts, workspace, storage, and events as the normal
+    task run; only the LLM calls differ. The details ride along with this
+    one request only and are never stored.
+    """
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    manager = _byok_agent_manager(_byok_client(req.byok))
+    return await _run_agent_task_flow(manager, agent_id, task_id, email, req)
 
 @app.post("/api/agents/{agent_id}/stop")
 async def stop_agent(agent_id: str, request: Request):
@@ -1701,18 +1878,7 @@ def get_username(request: Request):
         "email": email,
         "user": request.session.get("user"),
     }
-@app.post("/api/create_chat_name/{chat_id}")
-async def create_chat_name(
-    chat_id: str,
-    req: ChatTitleRequest,
-    request: Request,
-):
-    email = request.session.get("email")
-    if not email:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-    if not req.user_prompt.strip():
-        raise HTTPException(status_code=400, detail="Prompt cannot be empty")
-
+async def _create_chat_name_flow(chat_id, email, user_prompt, client):
     chat_result = (
         sup.table("taut_chats")
         .select("chat_name")
@@ -1728,7 +1894,7 @@ async def create_chat_name(
     if chat_name.strip().casefold() != "new chat":
         return {"chat_name": chat_name}
 
-    new_name = (await llm.helper_llm(req.user_prompt)).strip()
+    new_name = (await client.helper_llm(user_prompt)).strip()
     if not new_name:
         raise HTTPException(status_code=502, detail="Could not generate a chat name")
 
@@ -1743,6 +1909,43 @@ async def create_chat_name(
     if not update_result.data:
         raise HTTPException(status_code=500, detail="Could not save the chat name")
     return {"chat_name": update_result.data[0]["chat_name"]}
+
+
+@app.post("/api/create_chat_name/{chat_id}")
+async def create_chat_name(
+    chat_id: str,
+    req: ChatTitleRequest,
+    request: Request,
+):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    if not req.user_prompt.strip():
+        raise HTTPException(status_code=400, detail="Prompt cannot be empty")
+
+    return await _create_chat_name_flow(chat_id, email, req.user_prompt, llm)
+
+
+@app.post("/api/create_chat_name/{chat_id}/byok")
+async def create_chat_name_byok(
+    chat_id: str,
+    req: ChatTitleByokRequest,
+    request: Request,
+):
+    """POST /api/create_chat_name/{chat_id} on the user's own LLM.
+
+    Same naming prompt and saved names as the normal endpoint; the
+    details ride along with this one request only and are never stored.
+    """
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    if not req.user_prompt.strip():
+        raise HTTPException(status_code=400, detail="Prompt cannot be empty")
+
+    return await _create_chat_name_flow(
+        chat_id, email, req.user_prompt, _byok_client(req.byok),
+    )
 
 @app.post("/api/create_agent/{agent_id}")
 def create_agent(agent_id: str, request: Request):
@@ -1766,18 +1969,7 @@ def create_agent(agent_id: str, request: Request):
         "agent_name": created_agent["title"],
     }
 
-@app.post("/api/create_agent_name/{agent_id}")
-async def create_agent_name(
-    agent_id: str,
-    req: ChatTitleRequest,
-    request: Request,
-):
-    email = request.session.get("email")
-    if not email:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-    if not req.user_prompt.strip():
-        raise HTTPException(status_code=400, detail="Prompt cannot be empty")
-
+async def _create_agent_name_flow(agent_id, email, user_prompt, client):
     agent_result = (
         sup.table("taut_projects")
         .select("title")
@@ -1793,7 +1985,7 @@ async def create_agent_name(
     if title.strip().casefold() != "new agent":
         return {"agent_name": title}
 
-    new_title = (await llm.helper_llm(req.user_prompt)).strip()
+    new_title = (await client.helper_llm(user_prompt)).strip()
     if not new_title:
         raise HTTPException(status_code=502, detail="Could not generate an agent name")
     update_result = (
@@ -1807,6 +1999,43 @@ async def create_agent_name(
     if not update_result.data:
         raise HTTPException(status_code=500, detail="Could not save the agent name")
     return {"agent_name": update_result.data[0]["title"]}
+
+
+@app.post("/api/create_agent_name/{agent_id}")
+async def create_agent_name(
+    agent_id: str,
+    req: ChatTitleRequest,
+    request: Request,
+):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    if not req.user_prompt.strip():
+        raise HTTPException(status_code=400, detail="Prompt cannot be empty")
+
+    return await _create_agent_name_flow(agent_id, email, req.user_prompt, llm)
+
+
+@app.post("/api/create_agent_name/{agent_id}/byok")
+async def create_agent_name_byok(
+    agent_id: str,
+    req: ChatTitleByokRequest,
+    request: Request,
+):
+    """POST /api/create_agent_name/{agent_id} on the user's own LLM.
+
+    Same naming prompt and saved names as the normal endpoint; the
+    details ride along with this one request only and are never stored.
+    """
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    if not req.user_prompt.strip():
+        raise HTTPException(status_code=400, detail="Prompt cannot be empty")
+
+    return await _create_agent_name_flow(
+        agent_id, email, req.user_prompt, _byok_client(req.byok),
+    )
 
 @app.get("/api/load_agents")
 def load_agents(request: Request):
