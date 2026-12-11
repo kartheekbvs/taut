@@ -235,8 +235,10 @@ or more providers means more parallel capacity and faster runs, a 429 cools
 down just that entry while the request fails over to the next one, and each
 request carries the model of whichever provider serves it. The per-user
 client is cached so the rotation and cooldowns carry across requests, and a
-save or clear invalidates it immediately. The model label under the chat
-composer reports the active pool ("yours, N keys load balanced").
+save or clear invalidates it immediately. The model label above the chat and
+agent text areas reports the active pool: every distinct model the user saved
+("yours, N keys load balanced"), or TAUT's own model when no providers are
+saved.
 
 **Use TAUT default** on the BYOK page forgets the saved providers and
 everything runs on TAUT's own key again. Provider details are stored for the

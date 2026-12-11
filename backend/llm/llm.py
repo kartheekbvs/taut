@@ -307,6 +307,19 @@ class UserLLMClient(_RotatingLLMPool):
             for api_key in provider["api_keys"]
         ])
 
+    @property
+    def model_label(self):
+        """Every distinct model the user saved, in provider order.
+
+        The chat and agent composers show this above their text areas so
+        the user sees exactly which model(s) their keys run on, even when
+        the pool mixes several providers with different models.
+        """
+        models = list(dict.fromkeys(
+            provider["model"] for provider in self.providers
+        ))
+        return " · ".join(models)
+
     async def create_completion(self, *, on_retry=None, **request):
         attempted = set()
         rate_limited = False

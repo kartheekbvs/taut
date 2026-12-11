@@ -2715,9 +2715,12 @@
         });
         async function agent_name()
         {
-            const p = document.getElementById("chat-model-name");
-            // The server resolves the label: the user's saved BYOK pool
-            // (model + load-balanced key count) or TAUT's own model.
+            const chat_label = document.getElementById("chat-model-name");
+            const agent_label = document.getElementById("model-name");
+            // The server resolves the label: the user's saved BYOK models
+            // (with the load-balanced key count) or TAUT's own model. It
+            // shows above both the chat and the agent text area.
+            let label = "unknown";
             try {
                 const data = await fetch("/api/agent_name", {
                     method: "get",
@@ -2726,13 +2729,14 @@
                 });
                 if (data.ok) {
                     const result = await data.json();
-                    p.textContent = "Model: " + (result.agent_name || "unknown");
-                } else {
-                    p.textContent = "Model: unknown";
+                    label = result.agent_name || "unknown";
                 }
             } catch (e) {
-                p.textContent = "Model: unknown";
+                // Keep "unknown" when the label cannot be fetched.
             }
+            const text = "Model: " + label;
+            if (chat_label) chat_label.textContent = text;
+            if (agent_label) agent_label.textContent = text;
         }
 
         // The Your Works dropdown in the header: Your Works keeps its

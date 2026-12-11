@@ -186,6 +186,9 @@ class FakeUserLLM:
         self.providers = cleaned
         self.providers_signature = None  # server sets this for the cache
         self.model = cleaned[0]["model"]
+        self.model_label = " · ".join(dict.fromkeys(
+            p["model"] for p in cleaned
+        ))
         self.key_count = sum(len(p["api_keys"]) for p in cleaned)
         self.requests = []
         self.helper_prompts = []
@@ -340,6 +343,21 @@ class UserLLMClientTests(unittest.IsolatedAsyncioTestCase):
                 ("https://other.example/v1", "sk-three"),
             ],
         )
+
+    def test_model_label_lists_every_distinct_saved_model(self):
+        # The composer label shows every model the user saved — not just
+        # the first provider's — in provider order, without duplicates.
+        with patch("llm.llm.AsyncOpenAI", FakeOpenAI):
+            client = UserLLMClient(PROVIDERS)
+        self.assertEqual(client.model_label, "user-model · other-model")
+        with patch("llm.llm.AsyncOpenAI", FakeOpenAI):
+            client = UserLLMClient([
+                {"base_url": "https://a.example/v1", "model": "same-model",
+                 "api_keys": ["sk-one", "sk-two"]},
+                {"base_url": "https://b.example/v1", "model": "same-model",
+                 "api_keys": ["sk-three"]},
+            ])
+        self.assertEqual(client.model_label, "same-model")
 
     async def test_rotation_load_balances_every_key_and_provider(self):
         # Three entries in the pool: three round-robin completions must
@@ -798,7 +816,7 @@ class LaneNameTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(
             result["agent_name"],
-            "user-model (yours, 3 keys load balanced)",
+            "user-model · other-model (yours, 3 keys load balanced)",
         )
 
     async def test_agent_name_label_falls_back_to_the_default(self):

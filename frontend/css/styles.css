@@ -735,11 +735,29 @@ main {
    model name, resume saved plan, plan tasks, start agent and stop agent. */
 .agent-composer-header {
     flex: 0 0 100%;
+    /* min-width: 0 keeps the header from being inflated to a long
+       model label's full text width on narrow screens (the automatic
+       content-based minimum would otherwise overflow the composer). */
+    min-width: 0;
     display: flex;
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
     padding: 0 12px 8px 12px;
+}
+
+/* Model label above the chat and agent text areas: the user's saved
+   BYOK models (with the load-balanced key count) or TAUT's own model.
+   Long model lists ellipsize instead of stretching the composer. */
+.agent-composer-header p {
+    margin: 0;
+    font-size: 12px;
+    color: #9a9a9a;
+    min-width: 0;
+    flex: 0 1 auto;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 /* BYOK link in the chat composer header: opens the provider settings
@@ -942,6 +960,14 @@ main {
         min-height: 44px;
         padding: 0 12px;
         font-size: 13px;
+    }
+
+    /* Small screens: let the model label wrap instead of ellipsizing so
+       the full BYOK model list and key count stay readable. */
+    .agent-composer-header p {
+        white-space: normal;
+        overflow: visible;
+        text-overflow: clip;
     }
 
     .chat-message {

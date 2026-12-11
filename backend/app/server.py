@@ -2120,12 +2120,15 @@ def get_agent_name(request: Request):
     email = request.session.get("email")
     if not email:
         raise HTTPException(status_code=401, detail="Not authenticated")
-    # The model label under the chat composer: the user's saved BYOK
-    # pool when they have one (with the load-balanced key count),
-    # otherwise TAUT's own configured model.
+    # The model label above the chat and agent text areas: the user's
+    # saved BYOK models (with the load-balanced key count), otherwise
+    # TAUT's own configured model.
     client = _user_llm(email)
     if client is not None:
-        label = f"{client.model} (yours, {client.key_count} keys load balanced)"
+        label = (
+            f"{client.model_label} "
+            f"(yours, {client.key_count} keys load balanced)"
+        )
     else:
         label = llm.model or "unknown"
     return {"agent_name": label}
