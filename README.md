@@ -1,5 +1,22 @@
 # TAUT agent previews
 
+## Rendered chat and agent responses
+
+Assistant replies render as markdown in both the chat and the agent
+window: pipe tables become bordered tables, fenced code becomes a code
+block with a language label and a **Copy** button (inline code, lists,
+headings, quotes, and links render too). While a reply is still being
+produced, a *thinking* pill with the live status shows in place of the
+text, and it is replaced by the streaming response as soon as the first
+tokens arrive. In the agent window the emitted plan is a collapsible
+dropdown (progress count in the header, open while work remains) and
+this run's tool calls render as status chips under the responses —
+running tools pulse, completed ones go slate. The assistant bubbles,
+code blocks, tables, chips, and completed states use the cool slate
+gray palette (`#24272c` on `#33373f` borders). The renderer escapes
+every character of the model output before adding its own tags, so
+responses can never inject HTML.
+
 ## Agent plugins and the GitHub repository plugin
 
 Agent capabilities are plugins, not hardcoded panels. The agent window's

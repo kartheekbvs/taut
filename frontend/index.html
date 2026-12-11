@@ -185,10 +185,6 @@
                             <progress id="agent-context-progress" max="48000" value="0"></progress>
                             <p id="agent-context-note"></p>
                         </section>
-                        <section class="agent-tool-activity" id="agent-tool-activity" hidden>
-                            <h3>Live tool activity</h3>
-                            <ol id="agent-tool-activity-list" aria-live="polite"></ol>
-                        </section>
                         <div class="chat-messages agent-messages"></div>
                     </div>
                     <form class="chat-composer" onsubmit="return false">
@@ -377,28 +373,295 @@
             document.getElementById("agent-context-note").textContent = "";
         }
 
+        // --- Markdown rendering for chat and agent responses ---
+        // Assistant replies arrive as markdown text; renderMarkdown turns
+        // them into safe HTML: every character of the response is escaped
+        // first, then only our own tags (tables, code blocks with copy
+        // buttons, lists, headings, links) are added around the escaped
+        // text, so model output can never inject raw HTML.
+
+        function escapeHtml(text)
+        {
+            return String(text)
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;")
+                .replace(/'/g, "&#39;");
+        }
+
+        function renderInlineMarkdown(text)
+        {
+            let html = escapeHtml(text);
+            const code_spans = [];
+            html = html.replace(/`([^`]+)`/g, (match, code) => {
+                code_spans.push(code);
+                return `\u0000${code_spans.length - 1}\u0000`;
+            });
+            html = html.replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+            html = html.replace(/(^|[^*\w])\*([^*\n]+)\*/g, "$1<i>$2</i>");
+            html = html.replace(
+                /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
+                '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>'
+            );
+            html = html.replace(/\u0000(\d+)\u0000/g, (match, index) =>
+                `<code>${code_spans[Number(index)]}</code>`);
+            return html;
+        }
+
+        function buildCodeBlockHtml(language, code)
+        {
+            const safe_language = escapeHtml(language || "code");
+            return (
+                '<div class="code-block">'
+                + `<div class="code-head"><span class="code-lang">${safe_language}</span>`
+                + '<button type="button" class="code-copy">Copy</button></div>'
+                + `<pre><code>${escapeHtml(code)}</code></pre></div>`
+            );
+        }
+
+        function buildTableHtml(header, rows)
+        {
+            const head = header.map(cell => `<th>${cell}</th>`).join("");
+            const body = rows.map(
+                row => `<tr>${row.map(cell => `<td>${cell}</td>`).join("")}</tr>`
+            ).join("");
+            return (
+                '<div class="md-table-wrap"><table class="md-table">'
+                + `<thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`
+            );
+        }
+
+        function splitTableRow(line)
+        {
+            return line
+                .replace(/^\s*\|/, "")
+                .replace(/\|\s*$/, "")
+                .split("|")
+                .map(cell => renderInlineMarkdown(cell.trim()));
+        }
+
+        function isTableSeparator(line)
+        {
+            return line.includes("-") && /^[\s|:-]+$/.test(line);
+        }
+
+        function renderMarkdown(source)
+        {
+            const lines = String(source ?? "").split(/\r?\n/);
+            const out = [];
+            let paragraph = [];
+            let list = null;          // {type: "ul"|"ol", items: []}
+            let quote_lines = null;
+            let table = null;         // {header: [], rows: []}
+            let code_lines = null;    // non-null while inside a ``` fence
+            let code_language = "";
+
+            const flushParagraph = () => {
+                if (paragraph.length) {
+                    out.push(`<p>${paragraph.map(renderInlineMarkdown).join("<br>")}</p>`);
+                    paragraph = [];
+                }
+            };
+            const flushList = () => {
+                if (list) {
+                    const items = list.items
+                        .map(item => `<li>${renderInlineMarkdown(item)}</li>`)
+                        .join("");
+                    out.push(`<${list.type}>${items}</${list.type}>`);
+                    list = null;
+                }
+            };
+            const flushQuote = () => {
+                if (quote_lines) {
+                    out.push(`<blockquote>${renderMarkdown(quote_lines.join("\n"))}</blockquote>`);
+                    quote_lines = null;
+                }
+            };
+            const flushTable = () => {
+                if (table) {
+                    out.push(buildTableHtml(table.header, table.rows));
+                    table = null;
+                }
+            };
+            const flushBlocks = () => {
+                flushParagraph();
+                flushList();
+                flushQuote();
+                flushTable();
+            };
+
+            for (let i = 0; i < lines.length; i++) {
+                const line = lines[i];
+                const trimmed = line.trim();
+
+                if (code_lines !== null) {
+                    if (/^\s*```/.test(line)) {
+                        out.push(buildCodeBlockHtml(code_language, code_lines.join("\n")));
+                        code_lines = null;
+                        code_language = "";
+                    } else {
+                        code_lines.push(line);
+                    }
+                    continue;
+                }
+
+                const fence = line.match(/^\s*```(\S*)\s*$/);
+                if (fence) {
+                    flushBlocks();
+                    code_lines = [];
+                    code_language = fence[1] || "";
+                    continue;
+                }
+
+                // A table starts at a | line whose next line is a separator.
+                if (!table && trimmed.includes("|") && i + 1 < lines.length) {
+                    const next = lines[i + 1].trim();
+                    if (next.includes("|") && isTableSeparator(next)) {
+                        flushBlocks();
+                        table = {header: splitTableRow(trimmed), rows: []};
+                        i += 1; // consume the separator row
+                        continue;
+                    }
+                }
+                if (table) {
+                    if (trimmed.includes("|")) {
+                        if (!isTableSeparator(trimmed)) {
+                            table.rows.push(splitTableRow(trimmed));
+                        }
+                        continue;
+                    }
+                    flushTable();
+                }
+
+                if (!trimmed) {
+                    flushBlocks();
+                    continue;
+                }
+
+                const heading = line.match(/^(#{1,6})\s+(.*)$/);
+                if (heading) {
+                    flushBlocks();
+                    out.push(
+                        `<h${heading[1].length}>${renderInlineMarkdown(heading[2])}</h${heading[1].length}>`
+                    );
+                    continue;
+                }
+
+                if (/^\s*(---+|\*\*\*+)\s*$/.test(line)) {
+                    flushBlocks();
+                    out.push("<hr>");
+                    continue;
+                }
+
+                const quote = line.match(/^\s*>\s?(.*)$/);
+                if (quote) {
+                    flushParagraph();
+                    flushList();
+                    flushTable();
+                    if (!quote_lines) quote_lines = [];
+                    quote_lines.push(quote[1]);
+                    continue;
+                }
+
+                const unordered = line.match(/^\s*[-*]\s+(.*)$/);
+                if (unordered) {
+                    flushParagraph();
+                    flushQuote();
+                    flushTable();
+                    if (!list || list.type !== "ul") {
+                        flushList();
+                        list = {type: "ul", items: []};
+                    }
+                    list.items.push(unordered[1]);
+                    continue;
+                }
+
+                const ordered = line.match(/^\s*\d+[.)]\s+(.*)$/);
+                if (ordered) {
+                    flushParagraph();
+                    flushQuote();
+                    flushTable();
+                    if (!list || list.type !== "ol") {
+                        flushList();
+                        list = {type: "ol", items: []};
+                    }
+                    list.items.push(ordered[1]);
+                    continue;
+                }
+
+                flushList();
+                flushQuote();
+                flushTable();
+                paragraph.push(line);
+            }
+
+            if (code_lines !== null) {
+                // A still-open fence (mid-stream chunk) renders what we have.
+                out.push(buildCodeBlockHtml(code_language, code_lines.join("\n")));
+            }
+            flushBlocks();
+            return out.join("");
+        }
+
+        function buildThinkingPill(text)
+        {
+            const pill = document.createElement("span");
+            pill.className = "thinking-pill";
+            const label = document.createElement("span");
+            label.className = "thinking-text";
+            label.textContent = text || "Thinking";
+            const dots = document.createElement("span");
+            dots.className = "thinking-dots";
+            dots.setAttribute("aria-hidden", "true");
+            for (let i = 0; i < 3; i++) dots.append(document.createElement("i"));
+            pill.append(label, dots);
+            return pill;
+        }
+
+        async function copyTextToClipboard(text)
+        {
+            try {
+                await navigator.clipboard.writeText(text);
+                return true;
+            } catch (error) {
+                const helper = document.createElement("textarea");
+                helper.value = text;
+                helper.style.position = "fixed";
+                helper.style.opacity = "0";
+                document.body.append(helper);
+                helper.select();
+                let copied = false;
+                try {
+                    copied = document.execCommand("copy");
+                } catch (ignored) {}
+                helper.remove();
+                return copied;
+            }
+        }
+
+        // Copy buttons live inside re-rendered markdown, so one delegated
+        // listener serves every code block on the page.
+        document.addEventListener("click", async event => {
+            const button = event.target.closest(".code-copy");
+            if (!button) return;
+            const code = button.closest(".code-block")?.querySelector("pre code");
+            if (!code) return;
+            const copied = await copyTextToClipboard(code.textContent);
+            button.textContent = copied ? "Copied" : "Copy failed";
+            button.classList.add("copied");
+            setTimeout(() => {
+                button.textContent = "Copy";
+                button.classList.remove("copied");
+            }, 1500);
+        });
+
         function renderAgentToolActivity(agent_id)
         {
-            const activities = agent_tool_activity.get(agent_id) || [];
-            const panel = document.getElementById("agent-tool-activity");
-            const list = document.getElementById("agent-tool-activity-list");
-            list.replaceChildren();
-            panel.hidden = activities.length === 0;
-            for (const activity of activities.slice(-12)) {
-                const item = document.createElement("li");
-                const name = activity.name.replaceAll("_", " ");
-                const target = activity.target ? ` · ${activity.target}` : "";
-                const state = activity.status === "running"
-                    ? "running"
-                    : activity.status === "completed"
-                        ? "done"
-                        : activity.status === "error"
-                            ? "tool error; agent can retry"
-                            : "failed";
-                item.textContent = `${name}${target} — ${state}`;
-                item.classList.add(`tool-${activity.status}`);
-                list.append(item);
-            }
+            // Tool calls render inline in the conversation flow (under
+            // the responses), not in a separate panel above them.
+            if (current_agent_id !== agent_id) return;
+            render_agent_messages(agent_conversations.get(agent_id) || []);
         }
 
         function updateAgentToolActivity(agent_id, event)
@@ -1968,10 +2231,43 @@
             const container = document.querySelector(".agent-messages");
             container.replaceChildren();
             for (const message of messages) {
-                const element = document.createElement("p");
+                const element = document.createElement("div");
                 element.classList.add("chat-message", `${message.role}-message`);
-                element.textContent = message.content;
+                if (message.role === "assistant") {
+                    // Assistant replies render as markdown (tables, code
+                    // blocks with copy buttons, lists); user prompts stay
+                    // plain text.
+                    element.classList.add("markdown-body");
+                    element.innerHTML = renderMarkdown(message.content);
+                } else {
+                    element.textContent = message.content;
+                }
                 container.append(element);
+            }
+
+            // Live run feedback renders under the conversation: a
+            // thinking indicator before the first reply arrives, and
+            // this run's tool calls below the responses.
+            const agent_id = current_agent_id;
+            if (!agent_id) return;
+            const last = messages[messages.length - 1];
+            if (last && last.role === "user" && agent_streaming.has(agent_id)) {
+                container.append(buildThinkingPill("Thinking"));
+            }
+            const activities = agent_tool_activity.get(agent_id) || [];
+            if (activities.length) {
+                const row = document.createElement("div");
+                row.className = "tool-activity-row";
+                for (const activity of activities.slice(-12)) {
+                    const chip = document.createElement("span");
+                    chip.className = `tool-chip tool-${activity.status}`;
+                    const name = activity.name.replaceAll("_", " ");
+                    chip.textContent = activity.target
+                        ? `${name} · ${activity.target}`
+                        : name;
+                    row.append(chip);
+                }
+                container.append(row);
             }
         }
 
@@ -1988,16 +2284,38 @@
                 return;
             }
 
-            const heading = document.createElement("h3");
-            heading.textContent = "Plan";
-            container.append(heading);
+            // The plan renders as a dropdown: the summary shows progress
+            // ("2 of 5 done") and click collapses or expands the list.
+            const done = todos.filter(task => task.status === "completed").length;
+            const details = document.createElement("details");
+            details.className = "plan-dropdown";
+            // Stay expanded while work remains; collapse when finished.
+            details.open = done < todos.length;
+            const summary = document.createElement("summary");
+            summary.className = "plan-summary";
+            const title = document.createElement("span");
+            title.className = "plan-title";
+            title.textContent = "Plan";
+            const count = document.createElement("span");
+            count.className = "plan-count";
+            count.textContent = `${done} of ${todos.length} done`;
+            const chevron = document.createElement("span");
+            chevron.className = "plan-chevron";
+            chevron.setAttribute("aria-hidden", "true");
+            summary.append(title, count, chevron);
+
             const list = document.createElement("ul");
+            list.className = "plan-list";
             for (const task of todos) {
                 const item = document.createElement("li");
                 item.classList.add(`todo-${task.status}`);
-                const title = document.createElement("span");
-                title.textContent = `${task.title} — ${task.status}`;
-                item.append(title);
+                const label = document.createElement("span");
+                label.className = "todo-title";
+                label.textContent = task.title;
+                const status = document.createElement("span");
+                status.className = "todo-status";
+                status.textContent = task.status;
+                item.append(label, status);
                 if (["pending", "blocked", "cancelled"].includes(task.status)) {
                     const runButton = document.createElement("button");
                     runButton.type = "button";
@@ -2009,7 +2327,8 @@
                 }
                 list.append(item);
             }
-            container.append(list);
+            details.append(summary, list);
+            container.append(details);
         }
 
         function render_agent_files(files, selected_files = [])
@@ -2405,10 +2724,10 @@
             sendButton.disabled = true;
             const chat_id = current_chat_id;
             const chatBox = document.querySelector(".chat-messages");
-            const userMessage = document.createElement("p");
+            const userMessage = document.createElement("div");
             userMessage.className = "chat-message user-message";
             userMessage.textContent = user_prompts;
-            const assistantMessage = document.createElement("p");
+            const assistantMessage = document.createElement("div");
             assistantMessage.className = "chat-message assistant-message";
             chatBox.append(userMessage, assistantMessage);
             assistantMessage.scrollIntoView({block: "end"});
@@ -2434,19 +2753,25 @@
                 });
                 if (!response.ok) throw new Error(await getErrorMessage(response, "Could not send message"));
                 user.value = "";
+                // The reply streams in as markdown: while the model works
+                // a thinking pill shows (with the live status), and each
+                // delta re-renders the accumulated markdown response.
+                let streamed = "";
                 let chat_status_shown = false;
                 await readAgentEventStream(response, event => {
                     if (event.type === "delta") {
-                        if (chat_status_shown) {
-                            assistantMessage.textContent = "";
-                            chat_status_shown = false;
-                        }
-                        assistantMessage.textContent += event.text;
+                        chat_status_shown = false;
+                        streamed += event.text;
+                        assistantMessage.classList.add("markdown-body");
+                        assistantMessage.innerHTML = renderMarkdown(streamed);
                         assistantMessage.scrollIntoView({block: "end"});
                     } else if (event.type === "status") {
                         if (event.text) {
-                            assistantMessage.textContent = event.text;
                             chat_status_shown = true;
+                            assistantMessage.classList.remove("markdown-body");
+                            assistantMessage.replaceChildren(
+                                buildThinkingPill(event.text)
+                            );
                             assistantMessage.scrollIntoView({block: "end"});
                         }
                     } else if (event.type === "files") {
@@ -2455,8 +2780,9 @@
                         throw new Error(event.message || "Chat response failed");
                     }
                 });
-                if (!assistantMessage.textContent) assistantMessage.remove();
+                if (!streamed && !chat_status_shown) assistantMessage.remove();
             } catch (error) {
+                assistantMessage.classList.remove("markdown-body");
                 assistantMessage.textContent = error.message || "Chat response failed";
                 assistantMessage.classList.add("error-message");
             } finally {
@@ -2599,9 +2925,14 @@
                 if (message.role !== "user" && message.role !== "assistant") {
                     continue;
                 }
-                const content = document.createElement("p");
+                const content = document.createElement("div");
                 content.classList.add("chat-message", `${message.role}-message`);
-                content.textContent = message.content;
+                if (message.role === "assistant") {
+                    content.classList.add("markdown-body");
+                    content.innerHTML = renderMarkdown(message.content);
+                } else {
+                    content.textContent = message.content;
+                }
                 chat_messages.append(content);
             }
         }
