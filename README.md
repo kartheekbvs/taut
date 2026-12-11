@@ -155,7 +155,7 @@ it, and `POST /api/agents/{agent_id}/tasks/{task_id}/run` streams one selected
 task. The plan view exposes a **Run task** action for each pending task.
 Planning and task execution stream user-facing progress and the actionable plan
 to the agent page. The context meter shows an approximate token estimate against
-a 32,000-token working budget by default. Set
+a 48,000-token working budget by default. Set
 `TAUT_AGENT_CONTEXT_WINDOW_TOKENS` to a value from 4,096 to 128,000 to tune it
 for the configured model. Older complete tool-call rounds are dropped when
 needed, and oversized tool output is clipped. This is a working-context estimate,
@@ -208,6 +208,42 @@ settings. For an explicit transient 429 rate-limit response, the request
 retries once on each other configured key and streams a status update. Billing,
 free-tier, and exhausted-quota errors are not retried on another key; configure
 valid capacity rather than using key rotation to bypass provider allowances.
+
+## Bring your own keys (BYOK)
+
+The **Your Works** dropdown in the header has two entries: **Your Works**
+(the token-usage dashboard) and **BYOK** (your own api keys and base urls).
+The BYOK page saves any number of OpenAI-compatible providers — each one a
+base url, a model name, and as many api keys as you have — in the `taut_byok`
+table for the signed-in user. Create the table once in Supabase:
+
+```sql
+create table if not exists taut_byok (
+    email text primary key,
+    providers jsonb not null default '[]'::jsonb
+);
+alter table taut_byok enable row level security;
+create policy "users read and write their own providers" on taut_byok
+    for all using (email = auth.jwt() ->> 'email');
+```
+
+Saving is all it takes: every chat, agent run, plan, task run, and chat or
+agent title request now runs on the user's own pool instead of TAUT's
+`os.getenv`-configured key. Each (base url, api key) pair becomes one entry in
+a round-robin pool, so the keys and base urls are load balanced — more keys
+or more providers means more parallel capacity and faster runs, a 429 cools
+down just that entry while the request fails over to the next one, and each
+request carries the model of whichever provider serves it. The per-user
+client is cached so the rotation and cooldowns carry across requests, and a
+save or clear invalidates it immediately. The model label under the chat
+composer reports the active pool ("yours, N keys load balanced").
+
+**Use TAUT default** on the BYOK page forgets the saved providers and
+everything runs on TAUT's own key again. Provider details are stored for the
+user and returned only to that user's authenticated session, exactly like
+their chats and agents; rotate or clear them there. The 48,000-token working
+context budget applies to every request regardless of which provider or key
+served it.
 
 To let an agent inspect, click, and check console errors in a running preview,
 install the optional local PyQt6 WebEngine companion:

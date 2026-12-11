@@ -4,14 +4,20 @@
     <meta charset="UTF-8" />
     <title>TAUT - Home</title>
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <link rel="stylesheet" href="/css/styles.css?v=5" />
+    <link rel="stylesheet" href="/css/styles.css?v=6" />
 </head>
 <body>
     <header>
         <p>An safe Agent</p>
         <div class="login-box">
             <p class="get_name">User Name</p>
-            <a href="/dashboard">Your Works</a>
+            <div class="works-menu-wrap">
+                <button type="button" class="works-menu-btn" id="works-menu-btn" onclick="toggleWorksMenu(event)">Your Works &#9662;</button>
+                <div class="works-menu" id="works-menu" hidden>
+                    <a href="/dashboard">Your Works</a>
+                    <a href="/byok">BYOK</a>
+                </div>
+            </div>
         </div>
     </header>
 
@@ -102,40 +108,12 @@
                 <!-- Panel 1: Chat Content -->
                 <div class="tab-panel active" id="panel-chat">
                     <div class="window-body">
-                        <div class="llm-settings" id="llm-settings" hidden>
-                            <h3>Use your own LLM</h3>
-                            <p class="llm-settings-info">Any OpenAI-compatible endpoint works. Your API key, base URL, and model name are kept only in this browser tab for this session — they are sent with each request to the /byok endpoints and never saved on the server. Reload the page and TAUT goes back to its own key.</p>
-                            <p class="llm-settings-status" id="llm-settings-status"></p>
-                            <form id="llm-settings-form" onsubmit="return saveLlmSettings(event)">
-                                <label>API key <input type="password" id="llm-api-key" placeholder="sk-..." autocomplete="off" /></label>
-                                <label>Base URL <input type="text" id="llm-base-url" placeholder="https://api.example.com/v1" autocomplete="off" /></label>
-                                <label>Model name <input type="text" id="llm-model" placeholder="gpt-4o-mini" autocomplete="off" /></label>
-                                <div class="llm-settings-buttons">
-                                    <button type="submit">Save</button>
-                                    <button type="button" onclick="clearLlmSettings()">Use TAUT default</button>
-                                    <button type="button" onclick="toggleLlmJsonMode()">Edit as JSON</button>
-                                </div>
-                            </form>
-                            <form id="llm-settings-json" hidden onsubmit="return saveLlmSettingsJson(event)">
-                                <label>Settings JSON
-                                    <textarea id="llm-json" spellcheck="false" placeholder='{"api_key": "sk-...", "base_url": "https://api.example.com/v1", "model": "gpt-4o-mini"}'></textarea>
-                                </label>
-                                <div class="llm-settings-buttons">
-                                    <button type="submit">Save JSON</button>
-                                    <button type="button" onclick="toggleLlmJsonMode()">Back to the form</button>
-                                </div>
-                            </form>
-                        </div>
                         <div class="chat-messages"></div>
                     </div>
                     <form class="chat-composer" method="post" enctype="multipart/form-data">
                         <div class="agent-composer-header">
                             <p id="chat-model-name"></p>
-                            <label class="dev-mode-toggle" title="Run chats and agents on your own LLM api key, base URL, and model name">
-                                <input type="checkbox" id="dev-mode-checkbox" onchange="toggleDevMode(this.checked)" />
-                                <span class="dev-mode-switch" aria-hidden="true"></span>
-                                <span>Developer mode</span>
-                            </label>
+                            <a class="byok-link" href="/byok" title="Add your own api keys and base urls; they are load balanced across every chat and agent">BYOK settings</a>
                         </div>
                         <textarea class="chat-input" id="user" name="user_prompt" placeholder="Enter your prompt"></textarea>
                         <select class="effort-select" id="effort" name="level">
@@ -204,7 +182,7 @@
                                 <span>Context window</span>
                                 <span id="agent-context-label">Waiting for context estimate</span>
                             </div>
-                            <progress id="agent-context-progress" max="24000" value="0"></progress>
+                            <progress id="agent-context-progress" max="48000" value="0"></progress>
                             <p id="agent-context-note"></p>
                         </section>
                         <section class="agent-tool-activity" id="agent-tool-activity" hidden>
@@ -376,7 +354,7 @@
             const progress = document.getElementById("agent-context-progress");
             const label = document.getElementById("agent-context-label");
             const note = document.getElementById("agent-context-note");
-            const budget = Math.max(1, Number(event.budget_tokens) || 32000);
+            const budget = Math.max(1, Number(event.budget_tokens) || 48000);
             const estimate = Math.max(0, Number(event.estimated_tokens) || 0);
             panel.hidden = false;
             progress.max = budget;
@@ -583,11 +561,11 @@
             try {
                 await nameAgentFromPrompt(agent_id, text);
                 const response = await fetch(
-                    llmEndpoint(`/api/agents/${encodeURIComponent(agent_id)}/plan`),
+                    `/api/agents/${encodeURIComponent(agent_id)}/plan`,
                     {
                         method: "POST",
                         headers: {"Content-Type": "application/json"},
-                        body: JSON.stringify(llmRequestBody({user_prompt: text, effort, plugins: agentPluginIds(agent_id)}))
+                        body: JSON.stringify({user_prompt: text, effort, plugins: agentPluginIds(agent_id)})
                     }
                 );
                 if (!response.ok) {
@@ -733,147 +711,21 @@
             }
         }
 
-        // Bring-your-own LLM: a developer can run every chat and agent
-        // request on their own provider. The details live only in this
-        // page's memory — never localStorage, never the server — and ride
-        // along each request to the /byok endpoints. A reload forgets them
-        // and TAUT goes back to its own key.
-        let llmSettings = null;
-
-        // The small Developer mode toggle in the chat composer opens the
-        // form and engages the byok lane; switching it off forgets the
-        // details again and TAUT goes back to its own key.
-        let dev_mode = false;
-
-        function llmActive()
-        {
-            return !!(llmSettings && llmSettings.api_key && llmSettings.base_url && llmSettings.model);
-        }
-
-        function llmEndpoint(normalPath)
-        {
-            return llmActive() ? normalPath + "/byok" : normalPath;
-        }
-
-        function llmRequestBody(body)
-        {
-            if (!llmActive()) return body;
-            return Object.assign({}, body, {byok: {
-                api_key: llmSettings.api_key,
-                base_url: llmSettings.base_url,
-                model: llmSettings.model,
-            }});
-        }
-
-        function updateLlmSettingsUi()
-        {
-            const checkbox = document.getElementById("dev-mode-checkbox");
-            const status = document.getElementById("llm-settings-status");
-            if (checkbox) checkbox.checked = dev_mode;
-            if (status) {
-                status.textContent = llmActive()
-                    ? "Using your model: " + llmSettings.model + " (this tab only, until you reload)"
-                    : "Using the TAUT default model.";
-            }
-        }
-
-        function toggleDevMode(on)
-        {
-            dev_mode = on;
-            if (on) {
-                showLlmSettings();
-            } else {
-                const panel = document.getElementById("llm-settings");
-                if (panel) panel.hidden = true;
-                llmSettings = null;
-                agent_name();
-            }
-            updateLlmSettingsUi();
-        }
-
-        function showLlmSettings()
-        {
-            const panel = document.getElementById("llm-settings");
-            if (!panel) return;
-            const settings = llmSettings || {};
-            document.getElementById("llm-api-key").value = settings.api_key || "";
-            document.getElementById("llm-base-url").value = settings.base_url || "";
-            document.getElementById("llm-model").value = settings.model || "";
-            document.getElementById("llm-json").value = JSON.stringify({
-                api_key: settings.api_key || "",
-                base_url: settings.base_url || "",
-                model: settings.model || "",
-            }, null, 2);
-            panel.hidden = false;
-            updateLlmSettingsUi();
-        }
-
-        function saveLlmSettings(event)
-        {
-            event.preventDefault();
-            const settings = {
-                api_key: document.getElementById("llm-api-key").value.trim(),
-                base_url: document.getElementById("llm-base-url").value.trim(),
-                model: document.getElementById("llm-model").value.trim(),
-            };
-            if (!settings.api_key || !settings.base_url || !settings.model) {
-                window.alert("API key, base URL, and model name are all required to use your own model.");
-                return false;
-            }
-            llmSettings = settings;
-            updateLlmSettingsUi();
-            agent_name();
-            return false;
-        }
-
-        function saveLlmSettingsJson(event)
-        {
-            event.preventDefault();
-            try {
-                const parsed = JSON.parse(document.getElementById("llm-json").value);
-                const settings = {
-                    api_key: String(parsed.api_key || "").trim(),
-                    base_url: String(parsed.base_url || "").trim(),
-                    model: String(parsed.model || "").trim(),
-                };
-                if (!settings.api_key || !settings.base_url || !settings.model) {
-                    throw new Error("api_key, base_url, and model are all required");
-                }
-                llmSettings = settings;
-            } catch (error) {
-                window.alert("Invalid settings JSON: " + error.message);
-                return false;
-            }
-            updateLlmSettingsUi();
-            agent_name();
-            return false;
-        }
-
-        function clearLlmSettings()
-        {
-            llmSettings = null;
-            updateLlmSettingsUi();
-            agent_name();
-        }
-
-        function toggleLlmJsonMode()
-        {
-            const form = document.getElementById("llm-settings-form");
-            const jsonForm = document.getElementById("llm-settings-json");
-            if (!form || !jsonForm) return;
-            form.hidden = !form.hidden;
-            jsonForm.hidden = !jsonForm.hidden;
-        }
+        // Bring-your-own-keys now lives on its own page behind the
+        // Your Works dropdown: a user saves any number of OpenAI-
+        // compatible base urls, each with any number of api keys, and
+        // the server load balances every chat and agent request across
+        // that pool automatically — no per-request details, no toggle.
 
         async function nameAgentFromPrompt(agent_id, prompt_text)
         {
             try {
                 const response = await fetch(
-                    llmEndpoint(`/api/create_agent_name/${encodeURIComponent(agent_id)}`),
+                    `/api/create_agent_name/${encodeURIComponent(agent_id)}`,
                     {
                         method: "POST",
                         headers: {"Content-Type": "application/json"},
-                        body: JSON.stringify(llmRequestBody({user_prompt: prompt_text}))
+                        body: JSON.stringify({user_prompt: prompt_text})
                     }
                 );
                 if (!response.ok) throw new Error("Could not generate agent name");
@@ -1041,10 +893,10 @@
                 await nameAgentFromPrompt(agent_id, text);
 
                 // Start the agent in the background — returns immediately.
-                const startResponse = await fetch(llmEndpoint("/agent/" + encodeURIComponent(agent_id)), {
+                const startResponse = await fetch("/agent/" + encodeURIComponent(agent_id), {
                     method: "POST",
                     headers: {"Content-Type": "application/json"},
-                    body: JSON.stringify(llmRequestBody({user_prompt: text, effort, plugins: agentPluginIds(agent_id)}))
+                    body: JSON.stringify({user_prompt: text, effort, plugins: agentPluginIds(agent_id)})
                 });
                 if (!startResponse.ok) {
                     throw new Error(await getErrorMessage(startResponse, "Agent request failed"));
@@ -1357,11 +1209,11 @@
 
             try {
                 const response = await fetch(
-                    llmEndpoint(`/api/agents/${encodeURIComponent(agent_id)}/tasks/${encodeURIComponent(task_id)}/run`),
+                    `/api/agents/${encodeURIComponent(agent_id)}/tasks/${encodeURIComponent(task_id)}/run`,
                     {
                         method: "POST",
                         headers: {"Content-Type": "application/json"},
-                        body: JSON.stringify(llmRequestBody({effort, plugins: agentPluginIds(agent_id)}))
+                        body: JSON.stringify({effort, plugins: agentPluginIds(agent_id)})
                     }
                 );
                 if (!response.ok) {
@@ -2563,11 +2415,11 @@
             const active_link = document.querySelector(".previous-chats a.active");
             try {
                 const name_response = await fetch(
-                    llmEndpoint("/api/create_chat_name/" + encodeURIComponent(chat_id)),
+                    "/api/create_chat_name/" + encodeURIComponent(chat_id),
                     {
                         method: "POST",
                         headers: {"Content-Type": "application/json"},
-                        body: JSON.stringify(llmRequestBody({user_prompt: user_prompts}))
+                        body: JSON.stringify({user_prompt: user_prompts})
                     }
                 );
                 if (!name_response.ok) throw new Error("Could not create a chat name");
@@ -2575,10 +2427,10 @@
                 if (active_link) active_link.textContent = name_data.chat_name;
                 document.getElementById("tabTitle").textContent = name_data.chat_name;
 
-                const response = await fetch(llmEndpoint("/chat"), {
+                const response = await fetch("/chat", {
                     method: "POST",
                     headers: {"Content-Type": "application/json"},
-                    body: JSON.stringify(llmRequestBody({chat_id, user_prompt: user_prompts, effort}))
+                    body: JSON.stringify({chat_id, user_prompt: user_prompts, effort})
                 });
                 if (!response.ok) throw new Error(await getErrorMessage(response, "Could not send message"));
                 user.value = "";
@@ -2813,7 +2665,6 @@
 
         async function init()
         {
-            updateLlmSettingsUi();
             loadAgentPlugins();
             await loadPluginCatalog();
             await load_user();
@@ -2865,12 +2716,8 @@
         async function agent_name()
         {
             const p = document.getElementById("chat-model-name");
-            // The user's own model is already known in the browser, so
-            // there is no need to ask the server which model TAUT uses.
-            if (llmActive()) {
-                p.textContent = "Model: " + llmSettings.model + " (yours)";
-                return;
-            }
+            // The server resolves the label: the user's saved BYOK pool
+            // (model + load-balanced key count) or TAUT's own model.
             try {
                 const data = await fetch("/api/agent_name", {
                     method: "get",
@@ -2887,6 +2734,28 @@
                 p.textContent = "Model: unknown";
             }
         }
+
+        // The Your Works dropdown in the header: Your Works keeps its
+        // dashboard link and BYOK opens the provider/key settings page.
+        function toggleWorksMenu(event)
+        {
+            event.stopPropagation();
+            const menu = document.getElementById("works-menu");
+            if (!menu) return;
+            menu.hidden = !menu.hidden;
+        }
+
+        document.addEventListener("click", () => {
+            const menu = document.getElementById("works-menu");
+            if (menu) menu.hidden = true;
+        });
+        document.addEventListener("keydown", (event) => {
+            if (event.key === "Escape") {
+                const menu = document.getElementById("works-menu");
+                if (menu) menu.hidden = true;
+            }
+        });
+
         agent_name();
         init().catch(console.error);
 

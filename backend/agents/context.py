@@ -3,7 +3,7 @@ import os
 
 
 def _configured_context_window() -> int:
-    value = os.getenv("TAUT_AGENT_CONTEXT_WINDOW_TOKENS", "32000")
+    value = os.getenv("TAUT_AGENT_CONTEXT_WINDOW_TOKENS", "48000")
     try:
         token_budget = int(value)
     except ValueError as exc:

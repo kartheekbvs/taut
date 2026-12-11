@@ -1,6 +1,12 @@
 from fastapi import FastAPI , Form ,Request
 from database.db import sup
-from llm.llm import LLMClient, UserLLMClient, normalize_llm_settings
+from llm.llm import (
+    LLMClient,
+    UserLLMClient,
+    MAX_BYOK_KEYS_PER_PROVIDER,
+    MAX_BYOK_PROVIDERS,
+    normalize_byok_providers,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 import httpx
@@ -29,10 +35,19 @@ from collections import OrderedDict
 from typing import Literal
 
 from agents.manager import AgentManager, AgentWorkflowError, PreviewUnavailableError
+from agents.context import AGENT_CONTEXT_WINDOW_TOKENS
 from agents.storage import WorkspaceStorageError
 from app import github_app
 from mcp.shared.exceptions import McpError
 from openai import APIError
+from llm.llm import (
+    LLMClient,
+    UserLLMClient,
+    MAX_BYOK_KEYS_PER_PROVIDER,
+    MAX_BYOK_PROVIDERS,
+    normalize_byok_providers,
+)
+import threading
 load_dotenv()
 CLIENT_ID = os.getenv("github_client")
 CLIENT_SECRET = os.getenv("github_secret")
@@ -71,26 +86,15 @@ class AgentGithubConnectRequest(BaseModel):
 class AgentGithubPushRequest(BaseModel):
     commit_message: str
 
-class ByokSettings(BaseModel):
-    """The three bring-your-own LLM details a developer types into the form.
-
-    They travel with each request and are never stored server side.
-    """
-    api_key: str
+class ByokProvider(BaseModel):
+    """One OpenAI-compatible base url with a model and any number of api
+    keys: every (base url, api key) pair joins one load-balanced pool."""
     base_url: str
     model: str
+    api_keys: list[str]
 
-class ChatByokRequest(ChatRequest):
-    byok: ByokSettings
-
-class ChatTitleByokRequest(ChatTitleRequest):
-    byok: ByokSettings
-
-class AgentByokRequest(AgentRequest):
-    byok: ByokSettings
-
-class AgentTaskByokRunRequest(AgentTaskRunRequest):
-    byok: ByokSettings
+class ByokSettingsRequest(BaseModel):
+    providers: list[ByokProvider]
 
 logger = logging.getLogger(__name__)
 
@@ -129,18 +133,6 @@ llm = LLMClient()
 agent_manager = AgentManager(sup, llm)
 
 
-def _byok_client(byok: ByokSettings) -> UserLLMClient:
-    """Build the throwaway client for a user's own LLM details."""
-    settings = normalize_llm_settings(byok.model_dump())
-    if settings is None:
-        raise HTTPException(
-            status_code=422,
-            detail="api key, base url, and model are required to use "
-            "your own LLM",
-        )
-    return UserLLMClient(**settings)
-
-
 def _byok_agent_manager(client) -> AgentManager:
     """An agent manager that runs on the user's own LLM.
 
@@ -157,6 +149,111 @@ def _byok_agent_manager(client) -> AgentManager:
     manager._preview_activity = agent_manager._preview_activity
     manager._preview_idle_tasks = agent_manager._preview_idle_tasks
     return manager
+
+
+# --- Bring-your-own-keys: a user's saved providers run everything ---
+
+# A user's saved BYOK providers live in the taut_byok table (one row per
+# email, providers as json). When they exist, every chat, agent, plan,
+# task run, and title request runs on a load-balanced pool of the user's
+# own base urls and api keys instead of TAUT's os.getenv-configured key:
+# each (base url, api key) pair rotates round-robin, a 429 cools down
+# just that entry, and the request fails over to the next one.
+
+# Per-user clients are cached so the round-robin position and rate-limit
+# cooldowns survive across requests — that is what load balances a user
+# with several keys. Keyed by email; invalidated on save / clear.
+_user_llm_clients: dict[str, UserLLMClient] = {}
+_user_llm_lock = threading.Lock()
+
+
+def _user_providers_signature(providers) -> str:
+    return json.dumps(providers, sort_keys=True, ensure_ascii=False)
+
+
+def _load_user_providers(email):
+    """Return the user's saved BYOK providers, or [] when they have none.
+
+    Defensive by design: any missing row, unreadable column, or garbage
+    shape simply means no providers (the default TAUT lane), never a
+    crashed request.
+    """
+    try:
+        response = (
+            sup.table("taut_byok")
+            .select("providers")
+            .eq("email", email)
+            .limit(1)
+            .execute()
+        )
+    except Exception:
+        logger.exception("Could not load the user's BYOK providers")
+        return []
+    for row in response.data or []:
+        providers = normalize_byok_providers(row.get("providers") if isinstance(row, dict) else None)
+        if providers:
+            return providers
+    return []
+
+
+def _save_user_providers(email, providers):
+    sup.table("taut_byok").upsert({
+        "email": email,
+        "providers": providers,
+    }).execute()
+
+
+def _clear_user_providers(email):
+    sup.table("taut_byok").delete().eq("email", email).execute()
+
+
+def _invalidate_user_llm(email):
+    with _user_llm_lock:
+        _user_llm_clients.pop(email, None)
+
+
+def _user_llm(email):
+    """This user's load-balanced client, or None for TAUT's own lane.
+
+    Builds one UserLLMClient from the saved providers and caches it per
+    user so rotation and cooldowns carry across requests; a cache entry
+    whose saved providers changed is rebuilt on the spot.
+    """
+    providers = _load_user_providers(email)
+    if not providers:
+        _invalidate_user_llm(email)
+        return None
+    signature = _user_providers_signature(providers)
+    with _user_llm_lock:
+        client = _user_llm_clients.get(email)
+        if client is None or client.providers_signature != signature:
+            client = UserLLMClient(providers)
+            client.providers_signature = signature
+            _user_llm_clients[email] = client
+        return client
+
+
+def _user_llm_lane(email):
+    """Resolve (client, agent_manager) for this user's requests.
+
+    Saved BYOK providers → a load-balanced UserLLMClient on its own agent
+    manager; otherwise TAUT's own os.getenv-configured client and manager.
+    """
+    client = _user_llm(email)
+    if client is None:
+        return llm, agent_manager
+    return client, _byok_agent_manager(client)
+
+
+def _byok_summary(providers):
+    if not providers:
+        return "Using the TAUT default model."
+    key_count = sum(len(provider["api_keys"]) for provider in providers)
+    return (
+        f"Using your {len(providers)} provider(s) and {key_count} api key(s) "
+        "load balanced across every request."
+    )
+
 
 
 # The plain chat gets the agent's web plugin capability: web_search and
@@ -648,6 +745,79 @@ async def dashboard_page(request: Request):
         return FileResponse(FRONTEND_DIR / "auth.html")
     return FileResponse(FRONTEND_DIR / "dashboard.html")
 
+@app.get("/byok")
+@app.get("/byok.html")
+async def byok_page(request: Request):
+    if not request.session.get("email"):
+        return FileResponse(FRONTEND_DIR / "auth.html")
+    return FileResponse(FRONTEND_DIR / "byok.html")
+
+@app.get("/api/byok")
+def get_byok(request: Request):
+    """The user's saved BYOK providers (their own page, their own keys)."""
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    providers = _load_user_providers(email)
+    return {
+        "providers": providers,
+        "active": bool(providers),
+        "summary": _byok_summary(providers),
+        "max_providers": MAX_BYOK_PROVIDERS,
+        "max_keys_per_provider": MAX_BYOK_KEYS_PER_PROVIDER,
+        "context_window_tokens": AGENT_CONTEXT_WINDOW_TOKENS,
+    }
+
+@app.post("/api/byok")
+async def save_byok(req: ByokSettingsRequest, request: Request):
+    """Save the user's BYOK providers; every request from now on runs
+    on this load-balanced pool instead of TAUT's own key."""
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    providers = normalize_byok_providers(
+        [provider.model_dump() for provider in req.providers]
+    )
+    if providers is None:
+        raise HTTPException(
+            status_code=422,
+            detail="Each provider needs a base url, a model name, and at "
+                   "least one api key.",
+        )
+    try:
+        _save_user_providers(email, providers)
+    except Exception as exc:
+        logger.exception("Could not save BYOK providers")
+        raise HTTPException(
+            status_code=500, detail="Could not save your providers"
+        ) from exc
+    _invalidate_user_llm(email)
+    return {
+        "providers": providers,
+        "active": True,
+        "summary": _byok_summary(providers),
+    }
+
+@app.delete("/api/byok")
+def clear_byok(request: Request):
+    """Forget the saved providers; TAUT's own key runs everything again."""
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    try:
+        _clear_user_providers(email)
+    except Exception as exc:
+        logger.exception("Could not clear BYOK providers")
+        raise HTTPException(
+            status_code=500, detail="Could not clear your providers"
+        ) from exc
+    _invalidate_user_llm(email)
+    return {
+        "providers": [],
+        "active": False,
+        "summary": _byok_summary([]),
+    }
+
 @app.get("/ping")
 async def ping():
     return {"status": "ok"}
@@ -673,10 +843,9 @@ def token_count(request: Request):
 
 
 async def _chat_stream(req, email, client, byok=False):
-    """The shared chat stream behind /chat and /chat/byok.
-
-    Same system prompt, tools, SSE events, and saved history either way;
-    only the LLM client differs (TAUT's key vs the user's own).
+    """The shared chat stream behind /chat: one system prompt, one tool
+    loop, one saved history — whichever LLM client the caller resolved
+    (TAUT's own or the user's saved BYOK pool) serves the completions.
     """
     chat_result = (
         sup.table("taut_chats")
@@ -820,23 +989,10 @@ async def get_response(req: ChatRequest, request: Request):
         raise HTTPException(status_code=401, detail="Not authenticated")
     if not req.user_prompt.strip():
         raise HTTPException(status_code=400, detail="Prompt cannot be empty")
-    return await _chat_stream(req, email, llm)
-
-
-@app.post("/chat/byok")
-async def get_response_byok(req: ChatByokRequest, request: Request):
-    """POST /chat on the user's own api key / base url / model.
-
-    Same system prompt, tool loop, SSE events, and saved history as
-    /chat; the details ride along with this one request only and are
-    never stored.
-    """
-    email = request.session.get("email")
-    if not email:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-    if not req.user_prompt.strip():
-        raise HTTPException(status_code=400, detail="Prompt cannot be empty")
-    return await _chat_stream(req, email, _byok_client(req.byok), byok=True)
+    # Saved BYOK providers run the chat on the user's own load-balanced
+    # pool; without them TAUT's own configured key does.
+    client, _manager = _user_llm_lane(email)
+    return await _chat_stream(req, email, client, byok=client is not llm)
 
 @app.post("/api/create_chat")
 def create_chat(req: CreateCHAT, request: Request):
@@ -1045,33 +1201,9 @@ async def send_agent_message(agent_id: str, req: AgentRequest, request: Request)
     if not req.user_prompt.strip():
         raise HTTPException(status_code=400, detail="Prompt cannot be empty")
 
-    return await _start_agent_run(
-        agent_manager,
-        agent_id,
-        email,
-        req.user_prompt,
-        req.effort,
-        req.plugins,
-    )
-
-
-@app.post("/agent/{agent_id}/byok")
-async def send_agent_message_byok(
-    agent_id: str, req: AgentByokRequest, request: Request,
-):
-    """POST /agent/{agent_id} on the user's own api key / base url / model.
-
-    Same prompts, workspace, storage, and events as the normal run;
-    only the LLM calls differ. The details ride along with this one
-    request only and are never stored.
-    """
-    email = request.session.get("email")
-    if not email:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-    if not req.user_prompt.strip():
-        raise HTTPException(status_code=400, detail="Prompt cannot be empty")
-
-    manager = _byok_agent_manager(_byok_client(req.byok))
+    # Saved BYOK providers run the agent on the user's own
+    # load-balanced pool; without them TAUT's own key does.
+    _client, manager = _user_llm_lane(email)
     return await _start_agent_run(
         manager,
         agent_id,
@@ -1191,24 +1323,7 @@ async def plan_agent(agent_id: str, req: AgentRequest, request: Request):
     if not req.user_prompt.strip():
         raise HTTPException(status_code=400, detail="Prompt cannot be empty")
 
-    return await _plan_agent_flow(agent_manager, agent_id, email, req)
-
-
-@app.post("/api/agents/{agent_id}/plan/byok")
-async def plan_agent_byok(agent_id: str, req: AgentByokRequest, request: Request):
-    """POST /api/agents/{agent_id}/plan on the user's own LLM.
-
-    Same planning prompts and storage as the normal plan; only the LLM
-    calls differ. The details ride along with this one request only and
-    are never stored.
-    """
-    email = request.session.get("email")
-    if not email:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-    if not req.user_prompt.strip():
-        raise HTTPException(status_code=400, detail="Prompt cannot be empty")
-
-    manager = _byok_agent_manager(_byok_client(req.byok))
+    _client, manager = _user_llm_lane(email)
     return await _plan_agent_flow(manager, agent_id, email, req)
 
 
@@ -1238,26 +1353,7 @@ async def run_agent_task(
     email = request.session.get("email")
     if not email:
         raise HTTPException(status_code=401, detail="Not authenticated")
-    return await _run_agent_task_flow(agent_manager, agent_id, task_id, email, req)
-
-
-@app.post("/api/agents/{agent_id}/tasks/{task_id}/run/byok")
-async def run_agent_task_byok(
-    agent_id: str,
-    task_id: str,
-    req: AgentTaskByokRunRequest,
-    request: Request,
-):
-    """POST /api/agents/{agent_id}/tasks/{task_id}/run on the user's own LLM.
-
-    Same execution prompts, workspace, storage, and events as the normal
-    task run; only the LLM calls differ. The details ride along with this
-    one request only and are never stored.
-    """
-    email = request.session.get("email")
-    if not email:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-    manager = _byok_agent_manager(_byok_client(req.byok))
+    _client, manager = _user_llm_lane(email)
     return await _run_agent_task_flow(manager, agent_id, task_id, email, req)
 
 @app.post("/api/agents/{agent_id}/stop")
@@ -1923,29 +2019,9 @@ async def create_chat_name(
     if not req.user_prompt.strip():
         raise HTTPException(status_code=400, detail="Prompt cannot be empty")
 
-    return await _create_chat_name_flow(chat_id, email, req.user_prompt, llm)
+    client, _manager = _user_llm_lane(email)
+    return await _create_chat_name_flow(chat_id, email, req.user_prompt, client)
 
-
-@app.post("/api/create_chat_name/{chat_id}/byok")
-async def create_chat_name_byok(
-    chat_id: str,
-    req: ChatTitleByokRequest,
-    request: Request,
-):
-    """POST /api/create_chat_name/{chat_id} on the user's own LLM.
-
-    Same naming prompt and saved names as the normal endpoint; the
-    details ride along with this one request only and are never stored.
-    """
-    email = request.session.get("email")
-    if not email:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-    if not req.user_prompt.strip():
-        raise HTTPException(status_code=400, detail="Prompt cannot be empty")
-
-    return await _create_chat_name_flow(
-        chat_id, email, req.user_prompt, _byok_client(req.byok),
-    )
 
 @app.post("/api/create_agent/{agent_id}")
 def create_agent(agent_id: str, request: Request):
@@ -2013,29 +2089,8 @@ async def create_agent_name(
     if not req.user_prompt.strip():
         raise HTTPException(status_code=400, detail="Prompt cannot be empty")
 
-    return await _create_agent_name_flow(agent_id, email, req.user_prompt, llm)
-
-
-@app.post("/api/create_agent_name/{agent_id}/byok")
-async def create_agent_name_byok(
-    agent_id: str,
-    req: ChatTitleByokRequest,
-    request: Request,
-):
-    """POST /api/create_agent_name/{agent_id} on the user's own LLM.
-
-    Same naming prompt and saved names as the normal endpoint; the
-    details ride along with this one request only and are never stored.
-    """
-    email = request.session.get("email")
-    if not email:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-    if not req.user_prompt.strip():
-        raise HTTPException(status_code=400, detail="Prompt cannot be empty")
-
-    return await _create_agent_name_flow(
-        agent_id, email, req.user_prompt, _byok_client(req.byok),
-    )
+    client, _manager = _user_llm_lane(email)
+    return await _create_agent_name_flow(agent_id, email, req.user_prompt, client)
 
 @app.get("/api/load_agents")
 def load_agents(request: Request):
@@ -2065,8 +2120,15 @@ def get_agent_name(request: Request):
     email = request.session.get("email")
     if not email:
         raise HTTPException(status_code=401, detail="Not authenticated")
-    # Return the configured LLM model name (plain text, not a selector).
-    return {"agent_name": llm.model or "unknown"}
+    # The model label under the chat composer: the user's saved BYOK
+    # pool when they have one (with the load-balanced key count),
+    # otherwise TAUT's own configured model.
+    client = _user_llm(email)
+    if client is not None:
+        label = f"{client.model} (yours, {client.key_count} keys load balanced)"
+    else:
+        label = llm.model or "unknown"
+    return {"agent_name": label}
 
 @app.get("/api/agents/{agent_id}/github")
 async def get_agent_github(agent_id: str, request: Request):

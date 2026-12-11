@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+        <title>BYOK - TAUT</title>
+        <link rel="stylesheet" href="/css/styles.css?v=6">
+        <style>
+            main.byok {
+                flex-direction: column;
+                align-items: stretch;
+                justify-content: flex-start;
+                gap: 14px;
+                max-width: 760px;
+                margin: 0 auto;
+                overflow-y: auto;
+            }
+            .byok-intro {
+                color: #c9c9c9;
+                font-size: 14px;
+                line-height: 1.5;
+                margin: 0;
+            }
+            .byok-intro strong {
+                color: #4da6ff;
+            }
+            .byok-status {
+                min-height: 20px;
+                font-size: 14px;
+                color: #7fd0a0;
+                margin: 0;
+                font-weight: 600;
+            }
+            .byok-status.error {
+                color: #ff7b72;
+            }
+            .byok-providers {
+                display: flex;
+                flex-direction: column;
+                gap: 14px;
+            }
+            .byok-provider {
+                display: flex;
+                flex-direction: column;
+                gap: 10px;
+                padding: 14px;
+                background: #232323;
+                border: 1px solid #3a3a3a;
+                border-radius: 10px;
+            }
+            .byok-provider-heading {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 10px;
+            }
+            .byok-provider-heading h3 {
+                margin: 0;
+                font-size: 15px;
+            }
+            .byok-provider-remove {
+                padding: 5px 12px;
+                background: #2f2f2f;
+                color: #ff9a8b;
+                border: 1px solid #444;
+                border-radius: 6px;
+                cursor: pointer;
+                font-size: 13px;
+            }
+            .byok-provider-remove:hover {
+                background: #3a3a3a;
+            }
+            .byok-fields {
+                display: grid;
+                grid-template-columns: 1fr 1fr;
+                gap: 10px;
+            }
+            .byok-fields label {
+                display: flex;
+                flex-direction: column;
+                gap: 4px;
+                font-size: 13px;
+                color: #c9c9c9;
+            }
+            .byok-fields input {
+                padding: 8px 10px;
+                border-radius: 8px;
+                border: 1px solid #4a4a4a;
+                background: #1a1a1a;
+                color: white;
+                font: inherit;
+            }
+            .byok-fields input:focus {
+                border-color: #4da6ff;
+                outline: none;
+            }
+            .byok-keys {
+                display: flex;
+                flex-direction: column;
+                gap: 8px;
+            }
+            .byok-keys-title {
+                font-size: 13px;
+                color: #c9c9c9;
+                margin: 0;
+            }
+            .byok-key-row {
+                display: flex;
+                gap: 8px;
+            }
+            .byok-key-row input {
+                flex: 1;
+                min-width: 0;
+                padding: 8px 10px;
+                border-radius: 8px;
+                border: 1px solid #4a4a4a;
+                background: #1a1a1a;
+                color: white;
+                font: inherit;
+                font-family: ui-monospace, monospace;
+            }
+            .byok-key-row input:focus {
+                border-color: #4da6ff;
+                outline: none;
+            }
+            .byok-key-remove {
+                flex: 0 0 auto;
+                padding: 0 12px;
+                background: #2f2f2f;
+                color: #ff9a8b;
+                border: 1px solid #444;
+                border-radius: 8px;
+                cursor: pointer;
+            }
+            .byok-key-remove:hover {
+                background: #3a3a3a;
+            }
+            .byok-add-key {
+                align-self: flex-start;
+                padding: 7px 14px;
+                background: #2f2f2f;
+                color: #4da6ff;
+                border: 1px dashed #555;
+                border-radius: 8px;
+                cursor: pointer;
+                font-size: 13px;
+            }
+            .byok-add-key:hover {
+                background: #3a3a3a;
+            }
+            .byok-actions {
+                display: flex;
+                gap: 10px;
+                flex-wrap: wrap;
+                position: sticky;
+                bottom: 0;
+                padding: 10px 0;
+                background: inherit;
+            }
+            .byok-actions button {
+                padding: 10px 20px;
+                border-radius: 8px;
+                border: 1px solid #333;
+                cursor: pointer;
+                font-size: 15px;
+            }
+            .byok-save {
+                background: #1f6feb;
+                color: white;
+                border: none;
+                font-weight: 600;
+            }
+            .byok-save:hover {
+                background: #3876e0;
+            }
+            .byok-clear {
+                background: #2f2f2f;
+                color: #ff9a8b;
+            }
+            .byok-clear:hover {
+                background: #3a3a3a;
+            }
+            .byok-return {
+                align-self: flex-start;
+                margin-top: 6px;
+                padding: 10px 22px;
+                background: #2f2f2f;
+                color: #4da6ff;
+                border: 1px solid #333;
+                border-radius: 6px;
+                text-decoration: none;
+                font-size: 15px;
+            }
+            .byok-return:hover {
+                background: #3a3a3a;
+            }
+            @media (max-width: 700px) {
+                .byok-fields {
+                    grid-template-columns: 1fr;
+                }
+                main.byok {
+                    padding: 14px 10px;
+                }
+                .byok-intro {
+                    font-size: 13px;
+                }
+            }
+        </style>
+    </head>
+    <body>
+        <header>
+            <h1>BYOK</h1>
+            <div class="login-box"><a href="/">Return to your agents</a></div>
+        </header>
+        <main class="byok">
+            <p class="byok-intro">
+                Bring your own keys: add any OpenAI-compatible <strong>base url</strong> with a
+                model and as many <strong>api keys</strong> as you have. Every key and base url
+                joins one load-balanced pool — requests rotate across them, a rate-limited key
+                cools down while the next one takes over, and more keys or base urls means more
+                speed. Once saved, TAUT uses your pool for every chat and agent instead of its
+                own key, with a <span id="byok-context-window">48,000</span> token context window
+                on every provider.
+            </p>
+            <p class="byok-status" id="byok-status" role="status" aria-live="polite"></p>
+            <div class="byok-providers" id="byok-providers"></div>
+            <button type="button" class="byok-add-key" id="byok-add-provider">+ Add provider</button>
+            <div class="byok-actions">
+                <button type="button" class="byok-save" id="byok-save">Save</button>
+                <button type="button" class="byok-clear" id="byok-clear">Use TAUT default</button>
+            </div>
+            <a class="byok-return" href="/">Return</a>
+        </main>
+        <script>
+            const providersBox = document.getElementById("byok-providers");
+            const statusBox = document.getElementById("byok-status");
+
+            function setStatus(text, isError)
+            {
+                statusBox.textContent = text || "";
+                statusBox.classList.toggle("error", Boolean(isError));
+            }
+
+            function addProvider(provider)
+            {
+                const data = provider || {base_url: "", model: "", api_keys: [""]};
+                const card = document.createElement("div");
+                card.className = "byok-provider";
+
+                const heading = document.createElement("div");
+                heading.className = "byok-provider-heading";
+                const title = document.createElement("h3");
+                title.textContent = "Provider";
+                const remove = document.createElement("button");
+                remove.type = "button";
+                remove.className = "byok-provider-remove";
+                remove.textContent = "Remove";
+                remove.onclick = () => card.remove();
+                heading.append(title, remove);
+
+                const fields = document.createElement("div");
+                fields.className = "byok-fields";
+                const baseUrlLabel = document.createElement("label");
+                baseUrlLabel.textContent = "Base URL";
+                const baseUrlInput = document.createElement("input");
+                baseUrlInput.type = "text";
+                baseUrlInput.className = "byok-base-url";
+                baseUrlInput.placeholder = "https://api.example.com/v1";
+                baseUrlInput.autocomplete = "off";
+                baseUrlInput.value = data.base_url || "";
+                baseUrlInput.setAttribute("data-field", "base_url");
+                baseUrlLabel.append(baseUrlInput);
+                const modelLabel = document.createElement("label");
+                modelLabel.textContent = "Model name";
+                const modelInput = document.createElement("input");
+                modelInput.type = "text";
+                modelInput.className = "byok-model";
+                modelInput.placeholder = "gpt-4o-mini";
+                modelInput.autocomplete = "off";
+                modelInput.value = data.model || "";
+                modelInput.setAttribute("data-field", "model");
+                modelLabel.append(modelInput);
+                fields.append(baseUrlLabel, modelLabel);
+
+                const keys = document.createElement("div");
+                keys.className = "byok-keys";
+                const keysTitle = document.createElement("p");
+                keysTitle.className = "byok-keys-title";
+                keysTitle.textContent = "API keys (each one joins the load-balanced pool)";
+                keys.append(keysTitle);
+                for (const key of data.api_keys.length ? data.api_keys : [""]) {
+                    keys.append(addKeyRow(key));
+                }
+                const addKey = document.createElement("button");
+                addKey.type = "button";
+                addKey.className = "byok-add-key";
+                addKey.textContent = "+ Add key";
+                addKey.onclick = () => keys.append(addKeyRow(""));
+                keys.append(addKey);
+
+                card.append(heading, fields, keys);
+                providersBox.append(card);
+            }
+
+            function addKeyRow(value)
+            {
+                const row = document.createElement("div");
+                row.className = "byok-key-row";
+                const input = document.createElement("input");
+                input.type = "password";
+                input.className = "byok-api-key";
+                input.placeholder = "sk-...";
+                input.autocomplete = "off";
+                input.setAttribute("data-field", "api_key");
+                input.value = value || "";
+                const remove = document.createElement("button");
+                remove.type = "button";
+                remove.className = "byok-key-remove";
+                remove.textContent = "Remove";
+                remove.setAttribute("aria-label", "Remove this api key");
+                remove.onclick = () => {
+                    row.remove();
+                    if (!providersBox.querySelector(".byok-key-row")) {
+                        setStatus("Keep at least one api key per provider.", true);
+                    }
+                };
+                row.append(input, remove);
+                return row;
+            }
+
+            function collectProviders()
+            {
+                const providers = [];
+                for (const card of providersBox.querySelectorAll(".byok-provider")) {
+                    const base_url = card.querySelector(".byok-base-url").value.trim();
+                    const model = card.querySelector(".byok-model").value.trim();
+                    const api_keys = Array.from(card.querySelectorAll(".byok-api-key"))
+                        .map(input => input.value.trim())
+                        .filter(Boolean);
+                    providers.push({base_url, model, api_keys});
+                }
+                return providers;
+            }
+
+            async function saveProviders()
+            {
+                const providers = collectProviders();
+                if (!providers.length) {
+                    setStatus("Add at least one provider before saving.", true);
+                    return;
+                }
+                for (const provider of providers) {
+                    if (!provider.base_url || !provider.model || !provider.api_keys.length) {
+                        setStatus("Every provider needs a base url, a model name, and at least one api key.", true);
+                        return;
+                    }
+                }
+                setStatus("Saving...", false);
+                try {
+                    const response = await fetch("/api/byok", {
+                        method: "POST",
+                        headers: {"Content-Type": "application/json"},
+                        body: JSON.stringify({providers}),
+                    });
+                    const data = await response.json();
+                    if (!response.ok) throw new Error(data.detail || "Could not save your providers");
+                    setStatus(data.summary || "Saved.", false);
+                } catch (error) {
+                    setStatus(error.message || "Could not save your providers", true);
+                }
+            }
+
+            async function clearProviders()
+            {
+                setStatus("Clearing...", false);
+                try {
+                    const response = await fetch("/api/byok", {method: "DELETE"});
+                    const data = await response.json();
+                    if (!response.ok) throw new Error(data.detail || "Could not clear your providers");
+                    providersBox.replaceChildren();
+                    addProvider();
+                    setStatus(data.summary || "Using the TAUT default model.", false);
+                } catch (error) {
+                    setStatus(error.message || "Could not clear your providers", true);
+                }
+            }
+
+            async function loadProviders()
+            {
+                try {
+                    const response = await fetch("/api/byok");
+                    if (response.status === 401) {
+                        window.location.href = "/";
+                        return;
+                    }
+                    const data = await response.json();
+                    if (!response.ok) throw new Error(data.detail || "Could not load your providers");
+                    providersBox.replaceChildren();
+                    const providers = data.providers || [];
+                    for (const provider of providers) {
+                        addProvider(provider);
+                    }
+                    if (!providers.length) addProvider();
+                    setStatus(data.summary || "", false);
+                    if (data.context_window_tokens) {
+                        document.getElementById("byok-context-window").textContent =
+                            Number(data.context_window_tokens).toLocaleString();
+                    }
+                } catch (error) {
+                    setStatus(error.message || "Could not load your providers", true);
+                }
+            }
+
+            document.getElementById("byok-add-provider").onclick = () => addProvider();
+            document.getElementById("byok-save").onclick = saveProviders;
+            document.getElementById("byok-clear").onclick = clearProviders;
+            loadProviders();
+        </script>
+    </body>
+</html>
